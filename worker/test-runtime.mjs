@@ -99,5 +99,82 @@ await sleep(800);
 const rooms2 = (await (await fetch(BASE + "/rooms")).json()).rooms;
 check("room hilang setelah semua keluar", !rooms2.some((r) => r.id === room));
 
+
+// --- telepon 1-1 dua klien: invite -> accept -> room yang sama ---
+const sfx = Math.random().toString(36).slice(2, 8);
+const uidA = "uji-a-" + sfx, uidB = "uji-b-" + sfx, uidC = "uji-c-" + sfx;
+const [tkA, tkB, tkC] = [await token(uidA, "Penguji A"), await token(uidB, "Penguji B"),
+  await token(uidC, "Penguji C")];
+const lobbyA = await connect("lobby", tkA);
+const lobbyB = await connect("lobby", tkB);
+await lobbyA.waitFor((m) => m.type === "welcome");
+const welcomeLobbyB = await lobbyB.waitFor((m) => m.type === "welcome");
+check("lobby B melihat A online", welcomeLobbyB.peers.some((p) => p.uid === uidA));
+const callRoom = "call-uji" + sfx;
+lobbyA.ws.send(JSON.stringify({ type: "call-invite", to: uidB, room: callRoom }));
+const invite = await lobbyB.waitFor((m) => m.type === "call-invite");
+check("invite telepon sampai ke B", invite.from === uidA && invite.room === callRoom);
+lobbyB.ws.send(JSON.stringify({ type: "call-accept", to: uidA, room: callRoom }));
+const accept = await lobbyA.waitFor((m) => m.type === "call-accept");
+check("accept telepon sampai ke A", accept.from === uidB && accept.room === callRoom);
+const callB = await connect(callRoom, tkB, "Telepon");
+await callB.waitFor((m) => m.type === "welcome");
+const callA = await connect(callRoom, tkA, "Telepon");
+const welcomeCallA = await callA.waitFor((m) => m.type === "welcome");
+check("telepon: A melihat B di daftar peer", welcomeCallA.peers.some((p) => p.uid === uidB));
+await callB.waitFor((m) => m.type === "peer-join" && m.uid === uidA);
+check("telepon: B menerima peer-join A", true);
+callA.ws.send(JSON.stringify({ type: "offer", to: uidB, sdp: "v=0 telepon" }));
+const callOffer = await callB.waitFor((m) => m.type === "offer");
+callB.ws.send(JSON.stringify({ type: "answer", to: uidA, sdp: "v=0 jawab" }));
+const callAnswer = await callA.waitFor((m) => m.type === "answer");
+callA.ws.send(JSON.stringify({ type: "ice", to: uidB, candidate: "candidate:uji",
+  sdpMid: "0", sdpMLineIndex: 0 }));
+const callIce = await callB.waitFor((m) => m.type === "ice");
+check("telepon: offer/answer/ice ter-relay",
+  callOffer.from === uidA && callAnswer.from === uidB && callIce.from === uidA);
+callA.ws.close(); callB.ws.close(); lobbyA.ws.close(); lobbyB.ws.close();
+await sleep(500);
+
+// --- kick: hanya pemilik room ---
+const kickRoom = "room-kick" + sfx;
+const owner = await connect(kickRoom, tkA, "Room Kick");
+const welcomeOwner = await owner.waitFor((m) => m.type === "welcome");
+check("pemilik room = peserta pertama", welcomeOwner.owner === uidA);
+const peerB = await connect(kickRoom, tkB, "Room Kick");
+await peerB.waitFor((m) => m.type === "welcome");
+const peerC = await connect(kickRoom, tkC, "Room Kick");
+await peerC.waitFor((m) => m.type === "welcome");
+peerB.ws.send(JSON.stringify({ type: "kick", to: uidC }));
+await sleep(700);
+check("bukan pemilik tidak bisa kick",
+  !peerC.msgs.some((m) => m.type === "kicked"));
+owner.ws.send(JSON.stringify({ type: "kick", to: uidB }));
+await peerB.waitFor((m) => m.type === "kicked");
+check("pemilik kick: target menerima kicked", true);
+await owner.waitFor((m) => m.type === "peer-leave" && m.uid === uidB);
+check("pemilik kick: peer-leave tersiar", true);
+const rejoin = await connect(kickRoom, tkB, "Room Kick");
+const rejoinMsg = await rejoin.waitFor((m) => m.type === "error" || m.type === "welcome");
+check("yang di-kick tidak bisa masuk lagi", rejoinMsg.type === "error");
+rejoin.ws.close(); peerC.ws.close(); owner.ws.close();
+await sleep(500);
+
+// --- report tersimpan, daftar report hanya admin ---
+const rep = await fetch(BASE + "/report", { method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ token: tkA, targetUid: uidB, targetName: "Penguji B",
+    room: kickRoom, reason: "uji-runtime" }) });
+check("report terkirim", rep.ok && (await rep.json()).ok === true);
+const noAdmin = await fetch(BASE + "/admin/reports",
+  { headers: { authorization: "Bearer " + tkA } });
+check("bukan admin tidak bisa lihat report", noAdmin.status === 403);
+
+// --- halaman: diri sendiri di online, teks footer lama hilang ---
+const page = await (await fetch(BASE + "/")).text();
+check("halaman menampilkan diri sendiri (kamu)", page.includes("(kamu)"));
+check("teks footer lama hilang",
+  !page.includes("Suara langsung antarperangkat dan tidak direkam"));
+
 console.log(failures === 0 ? "SEMUA LULUS" : failures + " GAGAL");
 process.exit(failures === 0 ? 0 : 1);

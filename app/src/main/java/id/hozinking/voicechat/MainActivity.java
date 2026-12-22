@@ -94,12 +94,19 @@ public class MainActivity extends Activity {
     private final Map<String, String> peerNames = new ConcurrentHashMap<>();
     private final Map<String, Boolean> speaking = new ConcurrentHashMap<>();
     private final Map<String, Boolean> peerMic = new ConcurrentHashMap<>();
+    private final Map<String, Boolean> peerMuted = new ConcurrentHashMap<>();
+    private final Map<String, List<IceCandidate>> iceQueue = new ConcurrentHashMap<>();
+    private final java.util.Set<String> remoteReady =
+            Collections.newSetFromMap(new ConcurrentHashMap<>());
+    private boolean isAdmin = false, selfMuted = false, onlineReady = false, lobbyKicked = false;
+    private String roomOwner;
+    private volatile long latencyMs = -1;
     private final List<String[]> onlineUsers = Collections.synchronizedList(new ArrayList<>());
     private final List<String[]> activeRooms = Collections.synchronizedList(new ArrayList<>());
 
     private LinearLayout root, homeView, roomView, roomList, userList, participantList;
     private TextView statusText, roomTitle, roomSub, nameText;
-    private Button micBtn, hearBtn;
+    private Button micBtn, hearBtn, adminBtn;
     private final StringBuilder logBuf = new StringBuilder();
 
     // ---------- UI helpers (anti-slop: satu aksen, tanpa gradasi/emoji/glow) ----------
@@ -129,6 +136,14 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
         b.setLayoutParams(lp);
         return b;
+    }
+
+    private TextView actionText(String label, int color) {
+        TextView t = text(label, 14, color, true);
+        t.setGravity(Gravity.CENTER);
+        t.setMinHeight(dp(44));
+        t.setPadding(dp(12), dp(10), dp(12), dp(10));
+        return t;
     }
 
     private LinearLayout card() {
@@ -206,7 +221,20 @@ public class MainActivity extends Activity {
         homeView.setOrientation(LinearLayout.VERTICAL);
         root.addView(homeView);
 
-        homeView.addView(text("Voice Chat", 26, INK, true));
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = text("Voice Chat", 26, INK, true);
+        title.setLayoutParams(new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        head.addView(title);
+        adminBtn = button("Report", CARD, INK);
+        adminBtn.setTextSize(14);
+        adminBtn.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(44)));
+        adminBtn.setVisibility(View.GONE);
+        adminBtn.setOnClickListener(v -> showReports());
+        head.addView(adminBtn);
+        homeView.addView(head);
         nameText = text(myName + "  ·  ID " + uid + "  ·  ketuk untuk ganti nama", 14, MUTED, false);
         nameText.setPadding(0, dp(4), 0, dp(20));
         nameText.setOnClickListener(v -> editName());
@@ -216,14 +244,25 @@ public class MainActivity extends Activity {
         random.setOnClickListener(v -> joinRandom());
         homeView.addView(random);
 
-        Button create = button("Buat Room Baru", CARD, INK);
-        LinearLayout.LayoutParams clp = (LinearLayout.LayoutParams) create.getLayoutParams();
-        clp.topMargin = dp(10); create.setLayoutParams(clp);
+        LinearLayout secondRow = new LinearLayout(this);
+        LinearLayout.LayoutParams srLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        srLp.topMargin = dp(10); secondRow.setLayoutParams(srLp);
+        Button busiest = button("Room Paling Ramai", CARD, INK);
+        busiest.setTextSize(14);
+        busiest.setOnClickListener(v -> joinBusiest());
+        Button create = button("Buat Room", CARD, INK);
+        create.setTextSize(14);
         create.setOnClickListener(v -> {
             String id = "room-" + randCode(8);
             joinRoom(id, "Room " + id.substring(5).toUpperCase());
         });
-        homeView.addView(create);
+        for (Button b : new Button[]{busiest, create}) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(52), 1f);
+            lp.leftMargin = dp(4); lp.rightMargin = dp(4);
+            b.setLayoutParams(lp); secondRow.addView(b);
+        }
+        homeView.addView(secondRow);
 
         LinearLayout roomsCard = card();
         LinearLayout roomsHead = new LinearLayout(this);
@@ -242,7 +281,7 @@ public class MainActivity extends Activity {
         homeView.addView(roomsCard);
 
         LinearLayout usersCard = card();
-        sectionTitle(usersCard, "PENGGUNA ONLINE — KETUK UNTUK TELEPON");
+        sectionTitle(usersCard, "PENGGUNA ONLINE");
         userList = new LinearLayout(this);
         userList.setOrientation(LinearLayout.VERTICAL);
         usersCard.addView(userList);
@@ -309,6 +348,7 @@ public class MainActivity extends Activity {
                         getSharedPreferences("vc", MODE_PRIVATE).edit().putString("name", myName).apply();
                         nameText.setText(myName + "  ·  ID " + uid + "  ·  ketuk untuk ganti nama");
                         saveUsernameToServer(myName);
+                        renderUsers();
                         token = null; connectLobby();
                     }
                 }).setNegativeButton("Batal", null).show();
@@ -341,10 +381,15 @@ public class MainActivity extends Activity {
                     try {
                         JSONObject j = new JSONObject(s);
                         uid = j.getString("id"); myName = j.getString("username");
+                        isAdmin = j.optBoolean("admin", false);
                         getSharedPreferences("vc", MODE_PRIVATE).edit()
                                 .putString("anonId", uid).putString("name", myName).apply();
-                        ui.post(() -> nameText.setText(
-                                myName + "  ·  ID " + uid + "  ·  ketuk untuk ganti nama"));
+                        ui.post(() -> {
+                            nameText.setText(myName + "  ·  ID " + uid + "  ·  ketuk untuk ganti nama");
+                            if (adminBtn != null)
+                                adminBtn.setVisibility(isAdmin ? View.VISIBLE : View.GONE);
+                            renderUsers();
+                        });
                     } catch (Exception ignored) {}
                     ui.post(MainActivity.this::connectLobby);
                 }
@@ -400,22 +445,32 @@ public class MainActivity extends Activity {
 
     // ---------- lobby: presence + panggilan 1-1 ----------
     private void connectLobby() {
+        if (lobbyKicked) return;
         fetchToken(new TokenCb() {
             public void ok(String tok) {
                 if (lobbyWs != null) lobbyWs.close(1000, "reconnect");
                 Request req = new Request.Builder().url(wsUrl("lobby", null, tok)).build();
-                lobbyWs = http.newWebSocket(req, new WebSocketListener() {
-                    public void onOpen(WebSocket ws, Response r) { status("Terhubung. Siap gabung room atau telepon."); }
-                    public void onMessage(WebSocket ws, String msg) { onLobbyMessage(msg); }
+                final WebSocket[] holder = new WebSocket[1];
+                holder[0] = http.newWebSocket(req, new WebSocketListener() {
+                    public void onOpen(WebSocket ws, Response r) {
+                        if (ws == lobbyWs) status("Terhubung. Siap gabung room atau telepon.");
+                    }
+                    public void onMessage(WebSocket ws, String msg) {
+                        if (ws == lobbyWs) onLobbyMessage(msg);
+                    }
                     public void onClosed(WebSocket ws, int code, String reason) {
-                        if (ws == lobbyWs && !inCallUi) ui.postDelayed(MainActivity.this::connectLobby, 3000);
+                        if (ws != lobbyWs || lobbyKicked) return;
+                        if ("replaced".equals(reason)) return;
+                        ui.postDelayed(MainActivity.this::connectLobby, 3000);
                     }
                     public void onFailure(WebSocket ws, Throwable t, Response r) {
+                        if (ws != lobbyWs || lobbyKicked) return;
                         status("Koneksi lobby putus, mencoba lagi…");
                         token = null;
-                        ui.postDelayed(() -> { if (!inCallUi) connectLobby(); }, 4000);
+                        ui.postDelayed(MainActivity.this::connectLobby, 4000);
                     }
                 });
+                lobbyWs = holder[0];
             }
             public void fail(String why) {
                 status("Gagal mengambil token: " + why);
@@ -429,11 +484,13 @@ public class MainActivity extends Activity {
             JSONObject j = new JSONObject(msg);
             String type = j.optString("type");
             if (type.equals("welcome")) {
+                onlineReady = true;
                 onlineUsers.clear();
                 JSONArray peers = j.optJSONArray("peers");
                 if (peers != null) for (int i = 0; i < peers.length(); i++) {
                     JSONObject p = peers.getJSONObject(i);
-                    onlineUsers.add(new String[]{p.getString("uid"), p.optString("name", "Pengguna")});
+                    if (!p.getString("uid").equals(uid))
+                        onlineUsers.add(new String[]{p.getString("uid"), p.optString("name", "Pengguna")});
                 }
                 ui.post(this::renderUsers);
             } else if (type.equals("peer-join")) {
@@ -446,6 +503,10 @@ public class MainActivity extends Activity {
             } else if (type.equals("peer-leave")) {
                 String id = j.getString("uid");
                 onlineUsers.removeIf(u -> u[0].equals(id));
+                ui.post(this::renderUsers);
+            } else if (type.equals("kicked")) {
+                lobbyKicked = true; onlineReady = false;
+                status("Kamu dikeluarkan oleh admin.");
                 ui.post(this::renderUsers);
             } else if (type.equals("call-invite")) {
                 String from = j.getString("from"), fromName = j.optString("fromName", "Pengguna");
@@ -531,6 +592,19 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void joinBusiest() {
+        String[] best = null;
+        synchronized (activeRooms) {
+            for (String[] r : activeRooms) {
+                int count = Integer.parseInt(r[2]);
+                if (count >= 1 && count < 12
+                        && (best == null || count > Integer.parseInt(best[2]))) best = r;
+            }
+        }
+        if (best != null) joinRoom(best[0], best[1]);
+        else { toast("Belum ada room aktif"); refreshRooms(); }
+    }
+
     private void renderRooms() {
         roomList.removeAllViews();
         List<String[]> copy;
@@ -559,30 +633,123 @@ public class MainActivity extends Activity {
     }
 
     private void renderUsers() {
+        if (userList == null) return;
         userList.removeAllViews();
+        if (!onlineReady) { skeleton(userList, 3); return; }
         List<String[]> copy;
         synchronized (onlineUsers) { copy = new ArrayList<>(onlineUsers); }
         copy.removeIf(u -> u[0].equals(uid));
-        if (copy.isEmpty()) {
-            TextView t = text("Belum ada pengguna lain yang online.", 14, MUTED, false);
-            t.setPadding(0, dp(10), 0, dp(2));
-            userList.addView(t);
-            return;
+        userList.addView(userRow(uid, myName + " (kamu)", true));
+        for (String[] u : copy) userList.addView(userRow(u[0], u[1], false));
+    }
+
+    private LinearLayout userRow(String id, String name, boolean self) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setPadding(0, dp(10), 0, dp(10));
+        row.setMinimumHeight(dp(48));
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView nameView = text(name, 16, INK, false);
+        nameView.setLayoutParams(new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        top.addView(nameView);
+        top.addView(text("Online", 13, MUTED, false));
+        row.addView(top);
+        if (!self) {
+            LinearLayout acts = new LinearLayout(this);
+            acts.setGravity(Gravity.END);
+            TextView report = actionText("Laporkan", MUTED);
+            report.setOnClickListener(v -> reportUser(id, name, "lobby"));
+            acts.addView(report);
+            if (isAdmin) {
+                TextView kick = actionText("Keluarkan", DANGER);
+                kick.setOnClickListener(v -> confirmKick(name,
+                        () -> sendLobby(new J().put("type", "kick").put("to", id))));
+                acts.addView(kick);
+            }
+            TextView call = actionText("Telepon", ACCENT);
+            call.setOnClickListener(v -> callUser(id, name));
+            acts.addView(call);
+            row.addView(acts);
         }
-        for (String[] u : copy) {
-            LinearLayout row = new LinearLayout(this);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(0, dp(10), 0, dp(10));
-            row.setMinimumHeight(dp(48));
-            TextView name = text(u[1], 16, INK, false);
-            name.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-            row.addView(name);
-            TextView call = text("Telepon", 14, ACCENT, true);
-            call.setPadding(dp(16), dp(8), dp(4), dp(8));
-            row.addView(call);
-            row.setOnClickListener(v -> callUser(u[0], u[1]));
-            userList.addView(row);
-        }
+        return row;
+    }
+
+    private void confirmKick(String name, Runnable action) {
+        new AlertDialog.Builder(this).setTitle("Keluarkan pengguna")
+                .setMessage("Keluarkan " + name + "?")
+                .setPositiveButton("Keluarkan", (d, w) -> action.run())
+                .setNegativeButton("Batal", null).show();
+    }
+
+    private void reportUser(String targetId, String targetName, String room) {
+        EditText input = new EditText(this);
+        input.setHint("Alasan (boleh kosong)");
+        new AlertDialog.Builder(this).setTitle("Laporkan " + targetName).setView(input)
+                .setPositiveButton("Kirim", (d, w) -> {
+                    String reason = input.getText().toString().trim();
+                    fetchToken(new TokenCb() {
+                        public void ok(String tok) {
+                            try {
+                                JSONObject body = new J().put("token", tok)
+                                        .put("targetUid", targetId).put("targetName", targetName)
+                                        .put("room", room).put("reason", reason);
+                                Request req = new Request.Builder().url(BASE + "/report")
+                                        .post(RequestBody.create(body.toString(),
+                                                MediaType.get("application/json"))).build();
+                                http.newCall(req).enqueue(new Callback() {
+                                    public void onFailure(Call c, IOException e) {
+                                        status("Report gagal terkirim.");
+                                    }
+                                    public void onResponse(Call c, Response r) {
+                                        status(r.isSuccessful()
+                                                ? "Report terkirim. Terima kasih."
+                                                : "Report gagal terkirim.");
+                                    }
+                                });
+                            } catch (Exception e) { status("Report gagal terkirim."); }
+                        }
+                        public void fail(String why) { status("Report gagal terkirim."); }
+                    });
+                }).setNegativeButton("Batal", null).show();
+    }
+
+    private void showReports() {
+        if (!isAdmin) return;
+        fetchToken(new TokenCb() {
+            public void ok(String tok) {
+                Request req = new Request.Builder().url(BASE + "/admin/reports")
+                        .header("Authorization", "Bearer " + tok).build();
+                http.newCall(req).enqueue(new Callback() {
+                    public void onFailure(Call c, IOException e) {
+                        status("Report gagal dimuat.");
+                    }
+                    public void onResponse(Call c, Response r) throws IOException {
+                        String body = r.body() != null ? r.body().string() : "";
+                        StringBuilder out = new StringBuilder();
+                        try {
+                            JSONArray arr = new JSONObject(body).optJSONArray("reports");
+                            if (arr == null || arr.length() == 0) out.append("Belum ada report.");
+                            else for (int i = 0; i < arr.length(); i++) {
+                                JSONObject o = arr.getJSONObject(i);
+                                out.append(o.optString("target_name", o.optString("target_id")))
+                                        .append("\ndari ").append(o.optString("reporter_name",
+                                                o.optString("reporter_id")))
+                                        .append(" · ").append(o.optString("room", "-"));
+                                String reason = o.optString("reason", "");
+                                if (!reason.isEmpty()) out.append(" · ").append(reason);
+                                out.append("\n\n");
+                            }
+                        } catch (Exception e) { out.append("Report gagal dibaca."); }
+                        ui.post(() -> new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("Report Pengguna").setMessage(out.toString().trim())
+                                .setPositiveButton("Tutup", null).show());
+                    }
+                });
+            }
+            public void fail(String why) { status("Report gagal dimuat."); }
+        });
     }
 
     // ---------- room ----------
@@ -592,7 +759,9 @@ public class MainActivity extends Activity {
             toast("Izinkan mic dulu, lalu gabung lagi");
             return;
         }
+        if (inCallUi && roomId.equals(currentRoom)) return;
         currentRoom = roomId; currentRoomName = roomName;
+        roomOwner = null; selfMuted = false; peerMuted.clear();
         wantRoom = true; reconnectAttempt = 0;
         inCallUi = true;
         ui.post(() -> {
@@ -604,7 +773,7 @@ public class MainActivity extends Activity {
             AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
             am.setMode(AudioManager.MODE_IN_COMMUNICATION);
             am.setSpeakerphoneOn(true);
-            peerNames.clear(); speaking.clear(); peerMic.clear();
+            peerNames.clear(); speaking.clear(); peerMic.clear(); peerMuted.clear();
             skeleton(participantList, 3);
             updateControlLabels();
         });
@@ -626,16 +795,21 @@ public class MainActivity extends Activity {
                         if (gen != roomGen) { ws.close(1000, "stale"); return; }
                         reconnectAttempt = 0;
                         status("Masuk " + roomName + ".");
-                        ui.post(() -> roomSub.setText("Terhubung · mic " + (micOn ? "nyala" : "mati")));
+                        ui.post(MainActivity.this::updateRoomSub);
                         sendRoom(new J().put("type", "mic").put("on", micOn));
                         startHeartbeat(gen);
                     }
                     public void onMessage(WebSocket ws, String msg) { if (gen == roomGen) onRoomMessage(msg); }
                     public void onClosed(WebSocket ws, int code, String reason) {
-                        if (gen == roomGen) scheduleReconnect("closed");
+                        if (gen != roomGen) return;
+                        if ("replaced".equals(reason) || "kicked".equals(reason)) {
+                            status("Koneksi room berakhir (" + reason + ").");
+                            return;
+                        }
+                        scheduleReconnect("closed");
                     }
                     public void onFailure(WebSocket ws, Throwable t, Response r) {
-                        if (gen == roomGen) scheduleReconnect(t.getMessage());
+                        if (gen == roomGen) { token = null; scheduleReconnect(t.getMessage()); }
                     }
                 });
             }
@@ -661,9 +835,10 @@ public class MainActivity extends Activity {
         if (!wantRoom) return;
         if (heartbeat != null) ui.removeCallbacks(heartbeat);
         for (String id : new ArrayList<>(pcs.keySet())) closePeer(id);
-        peerNames.clear(); speaking.clear(); peerMic.clear();
+        peerNames.clear(); speaking.clear(); peerMic.clear(); peerMuted.clear();
+        latencyMs = -1;
         reconnectAttempt++;
-        long delay = Math.min(30000, 2000L << Math.min(reconnectAttempt - 1, 4));
+        long delay = Math.min(15000, 1000L << Math.min(reconnectAttempt - 1, 4));
         status("Koneksi room putus (" + why + "), menyambung lagi…");
         ui.post(() -> { roomSub.setText("Koneksi putus. Menyambung lagi otomatis…");
             skeleton(participantList, 3); });
@@ -681,26 +856,39 @@ public class MainActivity extends Activity {
             String type = j.optString("type");
             switch (type) {
                 case "welcome": {
-                    peerNames.clear();
+                    peerNames.clear(); peerMuted.clear();
+                    roomOwner = j.isNull("owner") ? null : j.optString("owner", null);
+                    JSONArray mutedArr = j.optJSONArray("muted");
+                    if (mutedArr != null) for (int i = 0; i < mutedArr.length(); i++)
+                        peerMuted.put(mutedArr.getString(i), true);
+                    selfMuted = Boolean.TRUE.equals(peerMuted.get(uid));
                     JSONArray peers = j.optJSONArray("peers");
                     if (peers != null) for (int i = 0; i < peers.length(); i++) {
                         JSONObject p = peers.getJSONObject(i);
-                        peerNames.put(p.getString("uid"), p.optString("name", "Pengguna"));
+                        String pid = p.getString("uid");
+                        if (pid.equals(uid)) continue;
+                        peerNames.put(pid, p.optString("name", "Pengguna"));
+                        // Inisiator deterministik: uid lebih kecil membuat offer,
+                        // dari welcome maupun peer-join.
+                        if (uid.compareTo(pid) < 0) createPeer(pid, true);
                     }
-                    // Yang baru masuk menunggu offer dari yang sudah di dalam.
                     ui.post(this::renderParticipants);
                     break;
                 }
                 case "peer-join": {
                     String id = j.getString("uid");
+                    if (id.equals(uid)) break;
                     peerNames.put(id, j.optString("name", "Pengguna"));
+                    if (!j.isNull("owner")) roomOwner = j.optString("owner", roomOwner);
                     ui.post(this::renderParticipants);
-                    createPeer(id, true);
+                    if (uid.compareTo(id) < 0) createPeer(id, true);
                     break;
                 }
                 case "peer-leave": {
                     String id = j.getString("uid");
                     peerNames.remove(id); speaking.remove(id); peerMic.remove(id);
+                    peerMuted.remove(id);
+                    roomOwner = j.isNull("owner") ? null : j.optString("owner", roomOwner);
                     closePeer(id);
                     ui.post(this::renderParticipants);
                     break;
@@ -709,8 +897,12 @@ public class MainActivity extends Activity {
                     String from = j.getString("from");
                     peerNames.putIfAbsent(from, j.optString("fromName", "Pengguna"));
                     PeerConnection pc = createPeer(from, false);
-                    pc.setRemoteDescription(new SimpleSdp(), new SessionDescription(
-                            SessionDescription.Type.OFFER, j.getString("sdp")));
+                    pc.setRemoteDescription(new SdpObserver() {
+                        public void onCreateSuccess(SessionDescription sdp) {}
+                        public void onSetSuccess() { flushIce(from); }
+                        public void onCreateFailure(String x) {}
+                        public void onSetFailure(String x) { log("offer set gagal " + x); }
+                    }, new SessionDescription(SessionDescription.Type.OFFER, j.getString("sdp")));
                     pc.createAnswer(new SdpObserver() {
                         public void onCreateSuccess(SessionDescription sdp) {
                             pc.setLocalDescription(new SimpleSdp(), sdp);
@@ -724,15 +916,24 @@ public class MainActivity extends Activity {
                     break;
                 }
                 case "answer": {
-                    PeerConnection pc = pcs.get(j.getString("from"));
-                    if (pc != null) pc.setRemoteDescription(new SimpleSdp(), new SessionDescription(
-                            SessionDescription.Type.ANSWER, j.getString("sdp")));
+                    String from = j.getString("from");
+                    PeerConnection pc = pcs.get(from);
+                    if (pc != null) pc.setRemoteDescription(new SdpObserver() {
+                        public void onCreateSuccess(SessionDescription sdp) {}
+                        public void onSetSuccess() { flushIce(from); }
+                        public void onCreateFailure(String x) {}
+                        public void onSetFailure(String x) { log("answer set gagal " + x); }
+                    }, new SessionDescription(SessionDescription.Type.ANSWER, j.getString("sdp")));
                     break;
                 }
                 case "ice": {
-                    PeerConnection pc = pcs.get(j.getString("from"));
-                    if (pc != null) pc.addIceCandidate(new IceCandidate(
-                            j.optString("sdpMid"), j.optInt("sdpMLineIndex"), j.getString("candidate")));
+                    String from = j.getString("from");
+                    IceCandidate cand = new IceCandidate(j.optString("sdpMid"),
+                            j.optInt("sdpMLineIndex"), j.getString("candidate"));
+                    PeerConnection pc = pcs.get(from);
+                    if (pc != null && remoteReady.contains(from)) pc.addIceCandidate(cand);
+                    else iceQueue.computeIfAbsent(from,
+                            k -> Collections.synchronizedList(new ArrayList<>())).add(cand);
                     break;
                 }
                 case "speaking": {
@@ -745,12 +946,38 @@ public class MainActivity extends Activity {
                     ui.post(this::renderParticipants);
                     break;
                 }
+                case "peer-muted": {
+                    peerMuted.put(j.getString("uid"), j.optBoolean("on"));
+                    if (j.getString("uid").equals(uid)) selfMuted = j.optBoolean("on");
+                    ui.post(this::renderParticipants);
+                    break;
+                }
+                case "muted": {
+                    selfMuted = j.optBoolean("on");
+                    peerMuted.put(uid, selfMuted);
+                    if (selfMuted && micOn) ui.post(() -> setMic(false));
+                    status(selfMuted ? "Kamu dibisukan admin." : "Bisuan admin dicabut.");
+                    ui.post(this::renderParticipants);
+                    break;
+                }
+                case "kicked":
+                    status("Kamu dikeluarkan dari room.");
+                    ui.post(() -> { toast("Kamu dikeluarkan dari room"); leaveRoom(true); });
+                    break;
                 case "error":
                     status(j.optString("message", "Room penuh"));
-                    ui.post(() -> toast(j.optString("message", "Room penuh")));
+                    ui.post(() -> { toast(j.optString("message", "Room penuh")); leaveRoom(true); });
                     break;
             }
         } catch (Exception e) { log("room msg: " + e); }
+    }
+
+    private void flushIce(String peerId) {
+        remoteReady.add(peerId);
+        PeerConnection pc = pcs.get(peerId);
+        List<IceCandidate> q = iceQueue.remove(peerId);
+        if (pc == null || q == null) return;
+        synchronized (q) { for (IceCandidate c : q) pc.addIceCandidate(c); }
     }
 
     private void leaveRoom(boolean backHome) {
@@ -759,8 +986,8 @@ public class MainActivity extends Activity {
         if (roomWs != null) { roomWs.close(1000, "leave"); roomWs = null; }
         for (String id : new ArrayList<>(pcs.keySet())) closePeer(id);
         releaseMicTrack(); // keluar room: mic dilepas, indikator hijau hilang
-        peerNames.clear(); speaking.clear(); peerMic.clear();
-        currentRoom = null; inCallUi = false;
+        peerNames.clear(); speaking.clear(); peerMic.clear(); peerMuted.clear();
+        currentRoom = null; inCallUi = false; roomOwner = null; selfMuted = false;
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
         am.setMode(AudioManager.MODE_NORMAL);
@@ -774,6 +1001,7 @@ public class MainActivity extends Activity {
     }
 
     private void setMic(boolean on) {
+        if (on && selfMuted) { toast("Kamu dibisukan admin"); updateControlLabels(); return; }
         micOn = on;
         if (on) {
             ensureMicTrack();
@@ -787,7 +1015,17 @@ public class MainActivity extends Activity {
         sendRoom(new J().put("type", "mic").put("on", on));
         if (!on) sendRoom(new J().put("type", "speaking").put("on", false));
         updateControlLabels();
-        roomSub.setText("Terhubung · mic " + (on ? "nyala" : "mati"));
+        updateRoomSub();
+    }
+
+    private void updateRoomSub() {
+        if (!inCallUi || roomSub == null) return;
+        String t = "Terhubung · mic " + (micOn ? "nyala" : "mati");
+        if (latencyMs >= 0) {
+            String q = latencyMs < 100 ? "Bagus" : (latencyMs < 250 ? "Sedang" : "Jelek");
+            t += " · " + latencyMs + " ms · " + q;
+        }
+        roomSub.setText(t);
     }
 
     private void setHear(boolean on) {
@@ -806,12 +1044,21 @@ public class MainActivity extends Activity {
     private void renderParticipants() {
         if (participantList == null) return;
         participantList.removeAllViews();
-        addParticipantRow(myName + " (kamu)", Boolean.TRUE.equals(speaking.get(uid)), micOn);
+        addParticipantRow(uid, myName + " (kamu)"
+                        + (uid.equals(roomOwner) ? " · pemilik" : ""),
+                Boolean.TRUE.equals(speaking.get(uid)),
+                selfMuted ? "Dibisukan" : (micOn ? "Mic nyala" : "Mic mati"), true);
         List<String> ids = new ArrayList<>(peerNames.keySet());
+        ids.remove(uid);
         Collections.sort(ids);
         for (String id : ids) {
-            addParticipantRow(peerNames.get(id), Boolean.TRUE.equals(speaking.get(id)),
-                    !Boolean.FALSE.equals(peerMic.get(id)));
+            boolean muted = Boolean.TRUE.equals(peerMuted.get(id));
+            addParticipantRow(id, peerNames.get(id)
+                            + (id.equals(roomOwner) ? " · pemilik" : ""),
+                    Boolean.TRUE.equals(speaking.get(id)),
+                    muted ? "Dibisukan"
+                            : (Boolean.FALSE.equals(peerMic.get(id)) ? "Mic mati" : "Mic nyala"),
+                    false);
         }
         if (ids.isEmpty()) {
             TextView t = text("Baru kamu di sini. Pengguna lain bisa gabung dari Room Aktif atau Gabung Random.", 14, MUTED, false);
@@ -820,19 +1067,45 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void addParticipantRow(String name, boolean isSpeaking, boolean mic) {
+    private void addParticipantRow(String id, String name, boolean isSpeaking,
+                                   String meta, boolean self) {
         LinearLayout row = new LinearLayout(this);
-        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setOrientation(LinearLayout.VERTICAL);
         row.setPadding(0, dp(10), 0, dp(10));
         row.setMinimumHeight(dp(48));
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
         TextView dot = text("●", 14, isSpeaking ? ACCENT : LINE, false);
         dot.setPadding(0, 0, dp(12), 0);
-        row.addView(dot);
+        top.addView(dot);
         TextView n = text(name, 16, INK, isSpeaking);
-        n.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        row.addView(n);
-        row.addView(text(isSpeaking ? "Bicara" : (mic ? "Mic nyala" : "Mic mati"), 13,
+        n.setLayoutParams(new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        top.addView(n);
+        top.addView(text(isSpeaking ? "Bicara" : meta, 13,
                 isSpeaking ? ACCENT : MUTED, isSpeaking));
+        row.addView(top);
+        if (!self) {
+            LinearLayout acts = new LinearLayout(this);
+            acts.setGravity(Gravity.END);
+            TextView report = actionText("Laporkan", MUTED);
+            report.setOnClickListener(v -> reportUser(id, peerNames.get(id), currentRoom));
+            acts.addView(report);
+            if (isAdmin) {
+                boolean muted = Boolean.TRUE.equals(peerMuted.get(id));
+                TextView mute = actionText(muted ? "Bunyikan" : "Bisukan", MUTED);
+                mute.setOnClickListener(v -> sendRoom(new J().put("type", "mute")
+                        .put("to", id).put("on", !muted)));
+                acts.addView(mute);
+            }
+            if (isAdmin || uid.equals(roomOwner)) {
+                TextView kick = actionText("Keluarkan", DANGER);
+                kick.setOnClickListener(v -> confirmKick(peerNames.get(id),
+                        () -> sendRoom(new J().put("type", "kick").put("to", id))));
+                acts.addView(kick);
+            }
+            row.addView(acts);
+        }
         participantList.addView(row);
     }
 
@@ -946,6 +1219,8 @@ public class MainActivity extends Activity {
         PeerConnection pc = pcs.remove(peerId);
         senders.remove(peerId);
         remoteTracks.remove(peerId);
+        iceQueue.remove(peerId);
+        remoteReady.remove(peerId);
         if (pc != null) { try { pc.close(); pc.dispose(); } catch (Throwable ignored) {} }
     }
 
@@ -987,6 +1262,13 @@ public class MainActivity extends Activity {
                 if (them != Boolean.TRUE.equals(speaking.get(peerId))) {
                     speaking.put(peerId, them);
                     ui.post(this::renderParticipants);
+                }
+                for (org.webrtc.RTCStats st : report.getStatsMap().values()) {
+                    Object rtt = st.getMembers().get("currentRoundTripTime");
+                    if (st.getType().equals("candidate-pair") && rtt instanceof Number) {
+                        latencyMs = Math.round(((Number) rtt).doubleValue() * 1000);
+                        ui.post(MainActivity.this::updateRoomSub);
+                    }
                 }
             });
             break; // satu koneksi cukup untuk level mic sendiri; inbound per peer di bawah
