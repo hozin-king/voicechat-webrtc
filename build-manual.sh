@@ -8,8 +8,8 @@ ANDROID_JAR="$SDK/platforms/android-34/android.jar"
 export JAVA_HOME="${JAVA_HOME:-$HOME/workspace/tools/jdk17}"
 export PATH="$JAVA_HOME/bin:$PATH"
 DEPS="$APP_DIR/deps"; BUILD="$APP_DIR/build-manual"
-OUT_APK="${1:-$APP_DIR/VoiceChat-v2.0.4-arm64-v8a.apk}"
-VERSION_CODE=20004; VERSION_NAME=2.0.4
+OUT_APK="${1:-$APP_DIR/VoiceChat-v2.0.5-arm64-v8a.apk}"
+VERSION_CODE=20005; VERSION_NAME=2.0.5
 
 rm -rf "$BUILD"; mkdir -p "$BUILD/res" "$BUILD/gen" "$BUILD/classes" "$BUILD/dex" "$BUILD/webrtc"
 (cd "$BUILD/webrtc" && jar xf "$DEPS/webrtc-android-137.7151.05.aar")

@@ -107,6 +107,8 @@ public class MainActivity extends Activity {
     private LinearLayout root, homeView, roomView, roomList, userList, participantList;
     private TextView statusText, roomTitle, roomSub, nameText;
     private Button micBtn, hearBtn, adminBtn;
+    private TextView reportsView; // dialog report admin, diperbarui real-time
+    private static final int ONLINE_MAX = 30;
     private final StringBuilder logBuf = new StringBuilder();
 
     // ---------- UI helpers (anti-slop: satu aksen, tanpa gradasi/emoji/glow) ----------
@@ -487,17 +489,46 @@ public class MainActivity extends Activity {
                 onlineReady = true;
                 onlineUsers.clear();
                 JSONArray peers = j.optJSONArray("peers");
-                if (peers != null) for (int i = 0; i < peers.length(); i++) {
+                // Server mengirim lama->baru; tampilkan terbaru di atas,
+                // satu baris per ID anonim (dedupe).
+                if (peers != null) for (int i = peers.length() - 1; i >= 0; i--) {
                     JSONObject p = peers.getJSONObject(i);
-                    if (!p.getString("uid").equals(uid))
-                        onlineUsers.add(new String[]{p.getString("uid"), p.optString("name", "Pengguna")});
+                    String pid = p.getString("uid");
+                    boolean dup = false;
+                    synchronized (onlineUsers) {
+                        for (String[] u : onlineUsers) if (u[0].equals(pid)) dup = true;
+                    }
+                    if (!pid.equals(uid) && !dup)
+                        onlineUsers.add(new String[]{pid, p.optString("name", "Pengguna")});
                 }
+                applyRooms(j.optJSONArray("rooms"));
                 ui.post(this::renderUsers);
+            } else if (type.equals("rooms")) {
+                // Push real-time Room Aktif, tanpa refresh/polling.
+                applyRooms(j.optJSONArray("rooms"));
+            } else if (type.equals("peer-update")) {
+                String id = j.getString("uid");
+                String nm = j.optString("name", "Pengguna");
+                if (!id.equals(uid)) {
+                    onlineUsers.removeIf(u -> u[0].equals(id));
+                    onlineUsers.add(0, new String[]{id, nm});
+                    ui.post(this::renderUsers);
+                }
+                if (peerNames.containsKey(id)) {
+                    peerNames.put(id, nm);
+                    ui.post(this::renderParticipants);
+                }
+            } else if (type.equals("report-new")) {
+                if (isAdmin) {
+                    JSONObject r = j.optJSONObject("report");
+                    status("Report baru masuk.");
+                    if (r != null) ui.post(() -> prependReport(r));
+                }
             } else if (type.equals("peer-join")) {
                 String id = j.getString("uid");
                 if (!id.equals(uid)) {
                     onlineUsers.removeIf(u -> u[0].equals(id));
-                    onlineUsers.add(new String[]{id, j.optString("name", "Pengguna")});
+                    onlineUsers.add(0, new String[]{id, j.optString("name", "Pengguna")});
                     ui.post(this::renderUsers);
                 }
             } else if (type.equals("peer-leave")) {
@@ -552,6 +583,24 @@ public class MainActivity extends Activity {
     }
 
     // ---------- daftar room aktif + join random ----------
+    private void applyRooms(JSONArray arr) {
+        if (arr == null) return;
+        try {
+            List<String[]> fresh = new ArrayList<>();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.getJSONObject(i);
+                fresh.add(new String[]{o.getString("id"),
+                        o.optString("name", o.getString("id")),
+                        String.valueOf(o.optInt("count", 0))});
+            }
+            synchronized (activeRooms) {
+                activeRooms.clear();
+                activeRooms.addAll(fresh);
+            }
+            ui.post(this::renderRooms);
+        } catch (Exception e) { log("rooms apply " + e); }
+    }
+
     private void refreshRooms() {
         if (activeRooms.isEmpty()) ui.post(() -> skeleton(roomList, 3));
         Request req = new Request.Builder().url(BASE + "/rooms").build();
@@ -560,15 +609,7 @@ public class MainActivity extends Activity {
             public void onResponse(Call c, Response r) throws IOException {
                 String s = r.body() != null ? r.body().string() : "";
                 try {
-                    JSONArray arr = new JSONObject(s).optJSONArray("rooms");
-                    activeRooms.clear();
-                    if (arr != null) for (int i = 0; i < arr.length(); i++) {
-                        JSONObject o = arr.getJSONObject(i);
-                        activeRooms.add(new String[]{o.getString("id"),
-                                o.optString("name", o.getString("id")),
-                                String.valueOf(o.optInt("count", 0))});
-                    }
-                    ui.post(MainActivity.this::renderRooms);
+                    applyRooms(new JSONObject(s).optJSONArray("rooms"));
                 } catch (Exception e) { log("rooms parse " + e); }
             }
         });
@@ -640,7 +681,15 @@ public class MainActivity extends Activity {
         synchronized (onlineUsers) { copy = new ArrayList<>(onlineUsers); }
         copy.removeIf(u -> u[0].equals(uid));
         userList.addView(userRow(uid, myName + " (kamu)", true));
-        for (String[] u : copy) userList.addView(userRow(u[0], u[1], false));
+        int shown = Math.min(copy.size(), ONLINE_MAX);
+        for (int i = 0; i < shown; i++)
+            userList.addView(userRow(copy.get(i)[0], copy.get(i)[1], false));
+        if (copy.size() > shown) {
+            TextView more = text("+" + (copy.size() - shown) + " pengguna lain online",
+                    14, MUTED, false);
+            more.setPadding(0, dp(10), 0, dp(2));
+            userList.addView(more);
+        }
     }
 
     private LinearLayout userRow(String id, String name, boolean self) {
@@ -742,14 +791,33 @@ public class MainActivity extends Activity {
                                 out.append("\n\n");
                             }
                         } catch (Exception e) { out.append("Report gagal dibaca."); }
-                        ui.post(() -> new AlertDialog.Builder(MainActivity.this)
-                                .setTitle("Report Pengguna").setMessage(out.toString().trim())
-                                .setPositiveButton("Tutup", null).show());
+                        ui.post(() -> {
+                            reportsView = text(out.toString().trim(), 15, INK, false);
+                            reportsView.setPadding(dp(20), dp(12), dp(20), dp(4));
+                            android.widget.ScrollView sv = new android.widget.ScrollView(MainActivity.this);
+                            sv.addView(reportsView);
+                            new AlertDialog.Builder(MainActivity.this)
+                                    .setTitle("Report Pengguna").setView(sv)
+                                    .setPositiveButton("Tutup", (d, w) -> reportsView = null)
+                                    .setOnDismissListener(d -> reportsView = null)
+                                    .show();
+                        });
                     }
                 });
             }
             public void fail(String why) { status("Report gagal dimuat."); }
         });
+    }
+
+    private void prependReport(JSONObject o) {
+        if (reportsView == null) return;
+        String line = o.optString("target_name", o.optString("target_id"))
+                + "\ndari " + o.optString("reporter_name", o.optString("reporter_id"))
+                + " · " + o.optString("room", "-");
+        String reason = o.optString("reason", "");
+        if (!reason.isEmpty()) line += " · " + reason;
+        String old = reportsView.getText().toString();
+        reportsView.setText("Belum ada report.".equals(old) ? line : line + "\n\n" + old);
     }
 
     // ---------- room ----------

@@ -131,7 +131,7 @@ var n=prompt("Nama tampilan",myName);if(n===null)return;n=n.trim().slice(0,32);i
 fetch("/identity/username",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},
 body:JSON.stringify({username:n})}).then(function(r){return r.json()}).then(function(j){
 if(j.username){myName=j.username;try{localStorage.setItem("vc-name",myName)}catch(e){}
-showMe();renderOnline();token=null;if(lobby){try{lobby.close()}catch(e){}}status("Nama tersimpan: "+myName)}
+showMe();renderOnline();token=null;status("Nama tersimpan: "+myName)}
 else status("Nama gagal disimpan.");
 }).catch(function(){status("Nama gagal disimpan.")});
 };
@@ -156,16 +156,21 @@ function wsUrl(room,rname,tok){return (location.protocol==="https:"?"wss://":"ws
 (rname?"&rname="+encodeURIComponent(rname):"")}
 
 /* ---------- lobby: presence + telepon 1-1 ---------- */
-var lobby=null,online={},pendingCall=null,lobbyGen=0,onlineReady=false,lobbyKicked=false,lobbyAttempt=0;
+var lobby=null,online={},onlineOrder=[],pendingCall=null,lobbyGen=0,onlineReady=false,lobbyKicked=false,lobbyAttempt=0;
+var ONLINE_MAX=30;
+function touchOnline(id,name){online[id]=name;onlineOrder=onlineOrder.filter(function(x){return x!==id});onlineOrder.unshift(id)}
 function connectLobby(){
 var gen=++lobbyGen;
 getToken().then(function(tok){
 if(gen!==lobbyGen||lobbyKicked)return;
 var ws=new WebSocket(wsUrl("lobby",null,tok));lobby=ws;
 ws.onmessage=function(e){if(gen!==lobbyGen)return;var m;try{m=JSON.parse(e.data)}catch(x){return}
-if(m.type==="welcome"){online={};onlineReady=true;lobbyAttempt=0;(m.peers||[]).forEach(function(p){if(p.uid!==uid)online[p.uid]=p.name});renderOnline()}
-else if(m.type==="peer-join"){if(m.uid!==uid){online[m.uid]=m.name;renderOnline()}}
-else if(m.type==="peer-leave"){delete online[m.uid];renderOnline()}
+if(m.type==="welcome"){online={};onlineOrder=[];onlineReady=true;lobbyAttempt=0;(m.peers||[]).slice().reverse().forEach(function(p){if(p.uid!==uid)touchOnline(p.uid,p.name)});renderOnline();if(m.rooms)renderRooms(m.rooms)}
+else if(m.type==="peer-join"){if(m.uid!==uid){touchOnline(m.uid,m.name);renderOnline()}}
+else if(m.type==="peer-update"){if(m.uid!==uid&&online[m.uid]!==undefined){touchOnline(m.uid,m.name);renderOnline()}}
+else if(m.type==="rooms"){renderRooms(m.rooms||[])}
+else if(m.type==="report-new"){onReportNew(m.report)}
+else if(m.type==="peer-leave"){delete online[m.uid];onlineOrder=onlineOrder.filter(function(x){return x!==m.uid});renderOnline()}
 else if(m.type==="kicked"){lobbyKicked=true;onlineReady=false;status("Kamu dikeluarkan oleh admin.");try{ws.close()}catch(x){}}
 else if(m.type==="call-invite"){pendingCall={from:m.from,fromName:m.fromName||"Pengguna",room:m.room};
 $("callWho").textContent="Panggilan dari "+pendingCall.fromName;$("callBar").classList.remove("hidden")}
@@ -190,7 +195,10 @@ status(j.ok?"Report terkirim. Terima kasih.":"Report gagal terkirim.");
 }
 function renderOnline(){
 if(!onlineReady)return;
-var ids=Object.keys(online).filter(function(id){return id!==uid}).sort();
+/* Terbaru di atas, satu baris per ID anonim, dibatasi supaya tidak ramai. */
+var seen={},allIds=onlineOrder.filter(function(id){
+if(id===uid||seen[id]||online[id]===undefined)return false;seen[id]=1;return true});
+var ids=allIds.slice(0,ONLINE_MAX);
 var html='<div class="row"><span class="dot on"></span><div class="grow"><div class="name">'+esc(myName)+
 ' (kamu)</div><div class="meta">Online</div></div></div>';
 html+=ids.map(function(id){
@@ -198,6 +206,7 @@ return '<div class="row"><span class="dot on"></span><div class="grow"><div clas
 '</div><div class="meta">Online</div></div><div class="acts"><button type="button" class="ghost" data-report="'+esc(id)+'">Laporkan</button>'+
 (isAdmin?'<button type="button" class="danger-ghost" data-kick-online="'+esc(id)+'">Keluarkan</button>':'')+
 '<button type="button" data-call="'+esc(id)+'">Telepon</button></div></div>'}).join("");
+if(allIds.length>ids.length)html+='<p class="empty">+'+(allIds.length-ids.length)+' pengguna lain online</p>';
 $("online").innerHTML=html;
 Array.prototype.forEach.call($("online").querySelectorAll("[data-call]"),function(b){
 b.onclick=function(){var room="call-"+rand(12).toLowerCase();
@@ -208,6 +217,19 @@ Array.prototype.forEach.call($("online").querySelectorAll("[data-kick-online]"),
 b.onclick=function(){if(confirm("Keluarkan "+online[b.dataset.kickOnline]+"?"))
 sendLobby({type:"kick",to:b.dataset.kickOnline})}});
 }
+function reportRow(r){
+return '<div class="row"><div class="grow"><div class="name">'+esc(r.target_name||r.target_id)+
+'</div><div class="meta">dari '+esc(r.reporter_name||r.reporter_id)+' · '+esc(r.room||"-")+
+(r.reason?' · '+esc(r.reason):'')+'</div></div></div>'}
+function onReportNew(r){
+if(!isAdmin||!r)return;
+status("Report baru masuk.");
+var panel=$("adminPanel");
+if(panel.classList.contains("hidden"))return;
+var box=$("reports"),empty=box.querySelector(".empty");
+if(empty)box.innerHTML="";
+box.insertAdjacentHTML("afterbegin",reportRow(r));
+}
 $("adminBtn").onclick=function(){
 var panel=$("adminPanel");panel.classList.toggle("hidden");
 if(panel.classList.contains("hidden"))return;
@@ -216,10 +238,7 @@ getToken().then(function(tok){
 return fetch("/admin/reports",{headers:{"authorization":"Bearer "+tok}});
 }).then(function(r){return r.json()}).then(function(j){
 if(!j.reports||!j.reports.length){$("reports").innerHTML='<p class="empty">Belum ada report.</p>';return}
-$("reports").innerHTML=j.reports.map(function(r){
-return '<div class="row"><div class="grow"><div class="name">'+esc(r.target_name||r.target_id)+
-'</div><div class="meta">dari '+esc(r.reporter_name||r.reporter_id)+' · '+esc(r.room||"-")+
-(r.reason?' · '+esc(r.reason):'')+'</div></div></div>'}).join("");
+$("reports").innerHTML=j.reports.map(reportRow).join("");
 }).catch(function(){$("reports").innerHTML='<p class="empty">Report gagal dimuat.</p>'});
 };
 $("acceptBtn").onclick=function(){if(!pendingCall)return;$("callBar").classList.add("hidden");
@@ -230,9 +249,8 @@ sendLobby({type:"call-reject",to:pendingCall.from,room:pendingCall.room});pendin
 
 /* ---------- room aktif ---------- */
 var roomsCache=[];
-function refreshRooms(){
-return fetch("/rooms").then(function(r){return r.json()}).then(function(j){
-roomsCache=(j.rooms||[]).slice().sort(function(a,b){return b.count-a.count});
+function renderRooms(list){
+roomsCache=(list||[]).slice().sort(function(a,b){return b.count-a.count});
 if(!roomsCache.length){$("rooms").innerHTML='<p class="empty">Belum ada room yang terisi. Gabung Random akan membuat room baru.</p>';return}
 $("rooms").innerHTML=roomsCache.map(function(r,i){
 return '<div class="row"><span class="dot on"></span><div class="grow"><div class="name">'+esc(r.name)+
@@ -240,7 +258,11 @@ return '<div class="row"><span class="dot on"></span><div class="grow"><div clas
 '<div class="acts"><button type="button" data-join="'+esc(r.id)+'" data-name="'+esc(r.name)+'">Gabung</button></div></div>'}).join("");
 Array.prototype.forEach.call($("rooms").querySelectorAll("[data-join]"),function(b){
 b.onclick=function(){joinRoom(b.dataset.join,b.dataset.name)}});
-}).catch(function(){$("rooms").innerHTML='<p class="empty">Daftar room gagal dimuat. Mencoba lagi…</p>'});
+}
+function refreshRooms(){
+return fetch("/rooms").then(function(r){return r.json()}).then(function(j){
+renderRooms(j.rooms||[]);
+}).catch(function(){if(!roomsCache.length)$("rooms").innerHTML='<p class="empty">Daftar room gagal dimuat.</p>'});
 }
 function busiest(){return roomsCache.filter(function(r){return r.count<12})[0]||null}
 $("randomBtn").onclick=function(){refreshRooms().then(function(){var r=busiest();
@@ -340,6 +362,7 @@ else if(m.type==="ice"){var q=pcs[m.from];
 var cand={candidate:m.candidate,sdpMid:m.sdpMid,sdpMLineIndex:m.sdpMLineIndex};
 if(q&&q.remoteDescription)q.addIceCandidate(cand).catch(function(){});
 else{(iceQueue[m.from]=iceQueue[m.from]||[]).push(cand)}}
+else if(m.type==="peer-update"){if(peerNames[m.uid]!==undefined){peerNames[m.uid]=m.name;renderPeers()}}
 else if(m.type==="speaking"){speaking[m.uid]=!!m.on;renderPeers()}
 else if(m.type==="mic"){peerMic[m.uid]=!!m.on;renderPeers()}
 else if(m.type==="peer-muted"){peerMuted[m.uid]=!!m.on;if(m.uid===uid)selfMuted=!!m.on;renderPeers()}
@@ -455,7 +478,7 @@ status("Keluar dari room.");refreshRooms()}
 }
 $("leaveBtn").onclick=function(){leaveRoom(true)};
 
-initIdentity().then(function(){connectLobby()});refreshRooms();setInterval(refreshRooms,8000);
+initIdentity().then(function(){connectLobby()});refreshRooms();
 </script>
 </body>
 </html>
