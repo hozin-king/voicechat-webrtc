@@ -1,0 +1,5 @@
+.secret/
+deps/
+build-manual/
+*.apk
+*.idsig

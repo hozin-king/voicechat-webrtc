@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Voice Chat</title>
+<meta name="description" content="Voice chat anonim: gabung random, room paling ramai, atau buat room sendiri.">
+<style>
+:root{--bg:#f7f3ec;--card:#fffdf8;--ink:#1d2422;--muted:#68736e;--line:#e3dccd;--accent:#0f766e;--accent-ink:#fff;--danger:#b3261e;--skel:#e9e2d2;--skel2:#f2ecdd}
+html[data-theme=dark]{--bg:#14161a;--card:#1e2126;--ink:#ece7dd;--muted:#9aa3ab;--line:#2e333b;--accent:#2dd4bf;--accent-ink:#06231f;--danger:#f28b82;--skel:#262b32;--skel2:#30363f}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-tap-highlight-color:transparent}
+.wrap{max-width:960px;margin:0 auto;padding:20px 16px 96px}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:8px 0 4px}
+h1{font-size:28px;margin:0;letter-spacing:-.02em}
+.sub{color:var(--muted);margin:2px 0 18px;font-size:14px}
+button{font:inherit;cursor:pointer;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:12px;padding:12px 16px;min-height:48px}
+button:active{transform:translateY(1px)}
+button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:650}
+button.danger{background:var(--danger);border-color:var(--danger);color:#fff}
+html[data-theme=dark] button.danger{color:#2b0d0b}
+button:disabled{opacity:.55;cursor:default}
+.theme{padding:8px 14px;min-height:40px;border-radius:999px;font-size:14px}
+.actions{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px}
+.actions .primary{grid-column:1/-1;font-size:17px;padding:16px}
+.grid{display:grid;grid-template-columns:1fr;gap:14px}
+@media(min-width:760px){.grid{grid-template-columns:1fr 1fr}.wrap{padding-top:32px}h1{font-size:34px}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px}
+.card h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0 0 10px}
+.row{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line)}
+.row:first-of-type{border-top:0}
+.row .grow{flex:1;min-width:0}
+.row .name{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .meta{color:var(--muted);font-size:13px}
+.row button{padding:8px 14px;min-height:40px}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--line);flex:none}
+.dot.on{background:var(--accent)}
+.empty{color:var(--muted);font-size:14px;padding:6px 0}
+.skel{border-radius:10px;background:linear-gradient(90deg,var(--skel),var(--skel2),var(--skel));background-size:200% 100%;animation:sh 1.2s infinite;height:44px;margin:8px 0}
+@keyframes sh{to{background-position:-200% 0}}
+@media(prefers-reduced-motion:reduce){.skel{animation:none}}
+#status{color:var(--muted);font-size:14px;margin-top:14px;min-height:20px}
+.hidden{display:none!important}
+.roomhead h2{font-size:24px;text-transform:none;letter-spacing:0;color:var(--ink);margin:0}
+.controls{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-top:14px}
+@media(max-width:759px){.controls{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));margin:0}
+.controls button{box-shadow:0 4px 18px rgba(0,0,0,.18)}}
+.callbar{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;display:flex;gap:10px;align-items:center;box-shadow:0 8px 28px rgba(0,0,0,.22);max-width:560px;margin:0 auto}
+.callbar .grow{flex:1}
+footer{color:var(--muted);font-size:13px;margin-top:22px}
+</style>
+<script>
+(function(){var t=null;try{t=localStorage.getItem("vc-theme")}catch(e){}
+if(!t)t=matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";
+document.documentElement.dataset.theme=t})();
+</script>
+</head>
+<body>
+<div class="wrap">
+<header>
+<div><h1>Voice Chat</h1><p class="sub" id="me">Menyiapkan nama anonim…</p></div>
+<button class="theme" id="themeBtn" type="button">Mode gelap</button>
+</header>
+
+<main id="home">
+<div class="actions">
+<button class="primary" id="randomBtn" type="button">Gabung Random</button>
+<button id="busiestBtn" type="button">Room Paling Ramai</button>
+<button id="createBtn" type="button">Buat Room</button>
+</div>
+<div class="grid">
+<section class="card"><h2>Room Aktif</h2><div id="rooms"><div class="skel"></div><div class="skel"></div><div class="skel"></div></div></section>
+<section class="card"><h2>Pengguna Online</h2><div id="online"><div class="skel"></div><div class="skel"></div><div class="skel"></div></div></section>
+</div>
+</main>
+
+<main id="roomView" class="hidden">
+<section class="card roomhead">
+<h2 id="roomTitle">Room</h2>
+<p class="sub" id="roomSub">Menghubungkan…</p>
+<h2 style="margin-top:14px">Terhubung</h2>
+<div id="peers"><div class="skel"></div><div class="skel"></div></div>
+</section>
+<div class="controls">
+<button id="micBtn" type="button">Open Mic: Mati</button>
+<button id="hearBtn" type="button">Dengar: Nyala</button>
+<button class="danger" id="leaveBtn" type="button">Keluar</button>
+</div>
+</main>
+
+<p id="status" role="status"></p>
+<footer>Anonim, tanpa akun. Suara langsung antarperangkat dan tidak direkam. Mic hanya menyala saat Open Mic kamu nyalakan.</footer>
+</div>
+
+<div id="callBar" class="callbar hidden">
+<div class="grow"><strong id="callWho">Panggilan masuk</strong><div class="meta" id="callMeta" style="color:var(--muted);font-size:13px">Telepon 1 lawan 1</div></div>
+<button class="primary" id="acceptBtn" type="button">Terima</button>
+<button id="rejectBtn" type="button">Tolak</button>
+</div>
+
+<script>
+"use strict";
+var $=function(id){return document.getElementById(id)};
+function esc(s){return String(s).replace(/[&<>"']/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})}
+function rand(n){var a="ABCDEFGHJKMNPQRSTUVWXYZ23456789",s="";var b=new Uint8Array(n);crypto.getRandomValues(b);for(var i=0;i<n;i++)s+=a[b[i]%a.length];return s}
+var uid=localStorage.getItem("vc-uid");if(!uid){uid="web-"+rand(10).toLowerCase();localStorage.setItem("vc-uid",uid)}
+var myName=localStorage.getItem("vc-name");if(!myName){myName="Anonim "+rand(4);localStorage.setItem("vc-name",myName)}
+$("me").textContent="Kamu: "+myName+" · anonim, tanpa akun";
+function status(t){$("status").textContent=t||""}
+
+/* tema */
+function themeLabel(){$("themeBtn").textContent=document.documentElement.dataset.theme==="dark"?"Mode terang":"Mode gelap"}
+themeLabel();
+$("themeBtn").onclick=function(){var t=document.documentElement.dataset.theme==="dark"?"light":"dark";
+document.documentElement.dataset.theme=t;try{localStorage.setItem("vc-theme",t)}catch(e){}themeLabel()};
+
+/* token singkat dari server */
+var token=null,tokenExp=0;
+function getToken(){
+if(token&&Date.now()/1000<tokenExp-30)return Promise.resolve(token);
+return fetch("/token",{method:"POST",headers:{"content-type":"application/json"},
+body:JSON.stringify({uid:uid,name:myName})}).then(function(r){return r.json()}).then(function(j){
+if(!j.token)throw new Error("token gagal");token=j.token;tokenExp=j.exp;return token});
+}
+function wsUrl(room,rname,tok){return (location.protocol==="https:"?"wss://":"ws://")+location.host+
+"/ws?room="+encodeURIComponent(room)+"&token="+encodeURIComponent(tok)+
+(rname?"&rname="+encodeURIComponent(rname):"")}
+
+/* ---------- lobby: presence + telepon 1-1 ---------- */
+var lobby=null,online={},pendingCall=null;
+function connectLobby(){
+getToken().then(function(tok){
+lobby=new WebSocket(wsUrl("lobby",null,tok));
+lobby.onmessage=function(e){var m;try{m=JSON.parse(e.data)}catch(x){return}
+if(m.type==="welcome"){online={};(m.peers||[]).forEach(function(p){online[p.uid]=p.name});renderOnline()}
+else if(m.type==="peer-join"){online[m.uid]=m.name;renderOnline()}
+else if(m.type==="peer-leave"){delete online[m.uid];renderOnline()}
+else if(m.type==="call-invite"){pendingCall={from:m.from,room:m.room};
+$("callWho").textContent="Panggilan dari "+(m.fromName||"Pengguna");$("callBar").classList.remove("hidden")}
+else if(m.type==="call-accept"){status("Panggilan diterima.");joinRoom(m.room,"Telepon dengan "+(m.fromName||"Pengguna"))}
+else if(m.type==="call-reject"){status("Panggilan ditolak.")}};
+lobby.onclose=function(){setTimeout(connectLobby,3000)};
+}).catch(function(){setTimeout(connectLobby,3000)});
+}
+function sendLobby(o){try{if(lobby&&lobby.readyState===1)lobby.send(JSON.stringify(o))}catch(e){}}
+function renderOnline(){
+var ids=Object.keys(online).filter(function(id){return id!==uid}).sort();
+if(!ids.length){$("online").innerHTML='<p class="empty">Belum ada pengguna lain yang online.</p>';return}
+$("online").innerHTML=ids.map(function(id){
+return '<div class="row"><span class="dot on"></span><div class="grow"><div class="name">'+esc(online[id])+
+'</div><div class="meta">Online</div></div><button type="button" data-call="'+esc(id)+'">Telepon</button></div>'}).join("");
+Array.prototype.forEach.call($("online").querySelectorAll("[data-call]"),function(b){
+b.onclick=function(){var room="call-"+rand(12).toLowerCase();
+sendLobby({type:"call-invite",to:b.dataset.call,room:room});status("Memanggil "+online[b.dataset.call]+"…")}});
+}
+$("acceptBtn").onclick=function(){if(!pendingCall)return;$("callBar").classList.add("hidden");
+sendLobby({type:"call-accept",to:pendingCall.from,room:pendingCall.room});
+joinRoom(pendingCall.room,"Telepon");pendingCall=null};
+$("rejectBtn").onclick=function(){if(!pendingCall)return;$("callBar").classList.add("hidden");
+sendLobby({type:"call-reject",to:pendingCall.from,room:pendingCall.room});pendingCall=null};
+
+/* ---------- room aktif ---------- */
+var roomsCache=[];
+function refreshRooms(){
+return fetch("/rooms").then(function(r){return r.json()}).then(function(j){
+roomsCache=(j.rooms||[]).slice().sort(function(a,b){return b.count-a.count});
+if(!roomsCache.length){$("rooms").innerHTML='<p class="empty">Belum ada room yang terisi. Gabung Random akan membuat room baru.</p>';return}
+$("rooms").innerHTML=roomsCache.map(function(r,i){
+return '<div class="row"><span class="dot on"></span><div class="grow"><div class="name">'+esc(r.name)+
+(i===0?' · paling ramai':'')+'</div><div class="meta">'+r.count+' orang</div></div>'+
+'<button type="button" data-join="'+esc(r.id)+'" data-name="'+esc(r.name)+'">Gabung</button></div>'}).join("");
+Array.prototype.forEach.call($("rooms").querySelectorAll("[data-join]"),function(b){
+b.onclick=function(){joinRoom(b.dataset.join,b.dataset.name)}});
+}).catch(function(){$("rooms").innerHTML='<p class="empty">Daftar room gagal dimuat. Mencoba lagi…</p>'});
+}
+function busiest(){return roomsCache.filter(function(r){return r.count<12})[0]||null}
+$("randomBtn").onclick=function(){refreshRooms().then(function(){var r=busiest();
+if(r)joinRoom(r.id,r.name);else createRoom()})};
+$("busiestBtn").onclick=function(){refreshRooms().then(function(){var r=busiest();
+if(r)joinRoom(r.id,r.name);else status("Belum ada room aktif. Buat room dulu, atau Gabung Random.")})};
+function createRoom(){var code=rand(8);joinRoom("room-"+code.toLowerCase(),"Room "+code)}
+$("createBtn").onclick=createRoom;
+
+/* ---------- room + WebRTC mesh ---------- */
+var roomWs=null,pcs={},senders={},peerNames={},speaking={},peerMic={},localStream=null,micOn=false,hearOn=true,inRoom=false,analyser=null,analyserSrc=null,audioCtx=null,speakTimer=null,micGen=0;
+function joinRoom(roomId,roomName){
+if(inRoom)leaveRoom(false);
+inRoom=true;
+$("home").classList.add("hidden");$("roomView").classList.remove("hidden");
+$("roomTitle").textContent=roomName;$("roomSub").textContent="Menghubungkan…";
+$("peers").innerHTML='<div class="skel"></div><div class="skel"></div>';
+status("");
+getToken().then(function(tok){
+roomWs=new WebSocket(wsUrl(roomId,roomName,tok));
+roomWs.onopen=function(){$("roomSub").textContent="Terhubung · mic "+(micOn?"nyala":"mati");
+sendRoom({type:"mic",on:micOn});renderPeers()};
+roomWs.onmessage=function(e){var m;try{m=JSON.parse(e.data)}catch(x){return}onRoom(m)};
+roomWs.onclose=function(){if(inRoom){$("roomSub").textContent="Koneksi putus. Keluar lalu gabung lagi."}};
+}).catch(function(){$("roomSub").textContent="Gagal mengambil token. Coba lagi."});
+}
+function sendRoom(o){try{if(roomWs&&roomWs.readyState===1)roomWs.send(JSON.stringify(o))}catch(e){}}
+function onRoom(m){
+if(m.type==="welcome"){peerNames={};(m.peers||[]).forEach(function(p){peerNames[p.uid]=p.name});renderPeers()}
+else if(m.type==="peer-join"){peerNames[m.uid]=m.name;renderPeers();makePeer(m.uid,true)}
+else if(m.type==="peer-leave"){delete peerNames[m.uid];delete speaking[m.uid];closePeer(m.uid);renderPeers()}
+else if(m.type==="offer"){peerNames[m.from]=m.fromName||peerNames[m.from]||"Pengguna";
+var pc=makePeer(m.from,false);
+pc.setRemoteDescription({type:"offer",sdp:m.sdp}).then(function(){return pc.createAnswer()})
+.then(function(a){return pc.setLocalDescription(a).then(function(){
+sendRoom({type:"answer",to:m.from,sdp:a.sdp})})}).catch(function(){});renderPeers()}
+else if(m.type==="answer"){var p=pcs[m.from];if(p)p.setRemoteDescription({type:"answer",sdp:m.sdp}).catch(function(){})}
+else if(m.type==="ice"){var q=pcs[m.from];if(q&&m.candidate)q.addIceCandidate({candidate:m.candidate,sdpMid:m.sdpMid,sdpMLineIndex:m.sdpMLineIndex}).catch(function(){})}
+else if(m.type==="speaking"){speaking[m.uid]=!!m.on;renderPeers()}
+else if(m.type==="mic"){peerMic[m.uid]=!!m.on;renderPeers()}
+else if(m.type==="error"){status(m.message||"Room penuh");leaveRoom(true)}
+}
+function makePeer(id,initiator){
+if(pcs[id])return pcs[id];
+var pc=new RTCPeerConnection({iceServers:[{urls:"stun:stun.l.google.com:19302"}]});
+pcs[id]=pc;
+if(localStream)localStream.getAudioTracks().forEach(function(t){senders[id]=pc.addTrack(t,localStream)});
+pc.onicecandidate=function(e){if(e.candidate)sendRoom({type:"ice",to:id,candidate:e.candidate.candidate,
+sdpMid:e.candidate.sdpMid,sdpMLineIndex:e.candidate.sdpMLineIndex})};
+pc.ontrack=function(e){var a=document.getElementById("audio-"+CSS.escape(id));
+if(!a){a=document.createElement("audio");a.id="audio-"+id;a.autoplay=true;a.playsInline=true;document.body.appendChild(a)}
+a.srcObject=e.streams[0];a.muted=!hearOn;a.play().catch(function(){})};
+if(initiator){pc.createOffer().then(function(o){return pc.setLocalDescription(o).then(function(){
+sendRoom({type:"offer",to:id,sdp:o.sdp})})}).catch(function(){})}
+return pc;
+}
+function closePeer(id){if(pcs[id]){try{pcs[id].close()}catch(e){}delete pcs[id]}delete senders[id];
+var a=document.getElementById("audio-"+CSS.escape(id));if(a)a.remove()}
+function renderPeers(){
+var ids=Object.keys(peerNames).sort();
+var html='<div class="row"><span class="dot'+(speaking[uid]?" on":"")+'"></span><div class="grow"><div class="name">'+
+esc(myName)+' (kamu)</div></div><div class="meta">'+(micOn?"Mic nyala":"Mic mati")+'</div></div>';
+ids.forEach(function(id){html+='<div class="row"><span class="dot'+(speaking[id]?" on":"")+'"></span><div class="grow"><div class="name">'+
+esc(peerNames[id])+'</div></div><div class="meta">'+(peerMic[id]===false?"Mic mati":"Mic nyala")+'</div></div>'});
+if(!ids.length)html+='<p class="empty">Baru kamu di sini. Pengguna lain bisa gabung dari Room Aktif atau Gabung Random.</p>';
+$("peers").innerHTML=html;
+}
+function setMic(on){
+micOn=on;$("micBtn").textContent="Open Mic: "+(on?"Nyala":"Mati");
+$("micBtn").className=on?"primary":"";
+sendRoom({type:"mic",on:on});if(!on){speaking[uid]=false;sendRoom({type:"speaking",on:false})}
+if(inRoom)$("roomSub").textContent="Terhubung · mic "+(on?"nyala":"mati");
+renderPeers();
+}
+/* Matikan mic sungguhan: lepas dari semua peer lalu stop track-nya,
+   supaya indikator mic hijau di HP ikut hilang (enabled=false saja tidak cukup). */
+function releaseMic(){
+micGen++;
+Object.keys(senders).forEach(function(id){
+if(senders[id]&&senders[id].replaceTrack)senders[id].replaceTrack(null).catch(function(){})});
+stopSpeakingWatch();
+if(localStream){localStream.getTracks().forEach(function(t){try{t.stop()}catch(e){}});localStream=null}
+}
+function attachMic(s){
+var track=s.getAudioTracks()[0];
+Object.keys(pcs).forEach(function(id){
+if(senders[id]&&senders[id].replaceTrack){senders[id].replaceTrack(track).catch(function(){})}
+else{senders[id]=pcs[id].addTrack(track,s);
+pcs[id].createOffer().then(function(o){return pcs[id].setLocalDescription(o).then(function(){
+sendRoom({type:"offer",to:id,sdp:o.sdp})})}).catch(function(){})}});
+}
+$("micBtn").onclick=function(){
+if(micOn){setMic(false);releaseMic();return}
+var gen=++micGen;
+navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}}).then(function(s){
+if(gen!==micGen){s.getTracks().forEach(function(t){t.stop()});return}
+localStream=s;watchSpeaking();attachMic(s);setMic(true);
+}).catch(function(){if(gen===micGen)status("Mic tidak diizinkan browser. Izinkan mic lalu coba lagi.")});
+};
+function stopSpeakingWatch(){
+if(speakTimer){clearInterval(speakTimer);speakTimer=null}
+if(analyserSrc){try{analyserSrc.disconnect()}catch(e){}analyserSrc=null}
+analyser=null;
+if(audioCtx){try{audioCtx.close()}catch(e){}audioCtx=null}
+}
+function watchSpeaking(){
+stopSpeakingWatch();
+try{audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+analyserSrc=audioCtx.createMediaStreamSource(localStream);analyser=audioCtx.createAnalyser();analyser.fftSize=512;
+analyserSrc.connect(analyser);var buf=new Uint8Array(analyser.frequencyBinCount);var was=false;
+speakTimer=setInterval(function(){if(!micOn)return;analyser.getByteTimeDomainData(buf);
+var sum=0;for(var i=0;i<buf.length;i++){var d=buf[i]-128;sum+=d*d}
+var on=Math.sqrt(sum/buf.length)>6;
+if(on!==was){was=on;speaking[uid]=on;sendRoom({type:"speaking",on:on});renderPeers()}},200);
+}catch(e){}
+}
+$("hearBtn").onclick=function(){hearOn=!hearOn;$("hearBtn").textContent="Dengar: "+(hearOn?"Nyala":"Mati");
+Array.prototype.forEach.call(document.querySelectorAll("audio"),function(a){a.muted=!hearOn})};
+function leaveRoom(backHome){
+inRoom=false;
+if(micOn)setMic(false);
+releaseMic();
+if(roomWs){try{roomWs.close()}catch(e){}roomWs=null}
+Object.keys(pcs).forEach(closePeer);peerNames={};speaking={};peerMic={};
+if(backHome){$("roomView").classList.add("hidden");$("home").classList.remove("hidden");
+status("Keluar dari room.");refreshRooms()}
+}
+$("leaveBtn").onclick=function(){leaveRoom(true)};
+
+connectLobby();refreshRooms();setInterval(refreshRooms,8000);
+</script>
+</body>
+</html>
