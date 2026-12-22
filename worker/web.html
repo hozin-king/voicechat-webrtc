@@ -60,7 +60,7 @@ document.documentElement.dataset.theme=t})();
 <div class="wrap">
 <header>
 <div><h1>Voice Chat</h1><p class="sub" id="me">Menyiapkan nama anonim…</p></div>
-<button class="theme" id="themeBtn" type="button">Mode gelap</button>
+<div style="display:flex;gap:8px;flex:none"><button class="theme" id="nameBtn" type="button">Ganti nama</button><button class="theme" id="themeBtn" type="button">Mode gelap</button></div>
 </header>
 
 <main id="home">
@@ -104,9 +104,31 @@ document.documentElement.dataset.theme=t})();
 var $=function(id){return document.getElementById(id)};
 function esc(s){return String(s).replace(/[&<>"']/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})}
 function rand(n){var a="ABCDEFGHJKMNPQRSTUVWXYZ23456789",s="";var b=new Uint8Array(n);crypto.getRandomValues(b);for(var i=0;i<n;i++)s+=a[b[i]%a.length];return s}
-var uid=localStorage.getItem("vc-uid");if(!uid){uid="web-"+rand(10).toLowerCase();localStorage.setItem("vc-uid",uid)}
+var legacyUid=localStorage.getItem("vc-uid");
+var uid=localStorage.getItem("vc-anon-id")||legacyUid||("web-"+rand(10).toLowerCase());
 var myName=localStorage.getItem("vc-name");if(!myName){myName="Anonim "+rand(4);localStorage.setItem("vc-name",myName)}
-$("me").textContent="Kamu: "+myName+" · anonim, tanpa akun";
+function showMe(){$("me").textContent="Kamu: "+myName+" · ID "+uid+" · anonim, tanpa akun"}
+showMe();
+/* Identitas anonim persisten: ID perangkat ada di cookie HttpOnly server,
+   username + ID anonim disimpan di database Cloudflare (D1). */
+function initIdentity(){
+return fetch("/identity",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},
+body:JSON.stringify({legacyUid:legacyUid,legacyName:myName,client:"web"})})
+.then(function(r){return r.json()}).then(function(j){
+if(j.id){uid=j.id;myName=j.username;
+try{localStorage.setItem("vc-anon-id",uid);localStorage.setItem("vc-name",myName)}catch(e){}
+showMe()}
+}).catch(function(){});
+}
+$("nameBtn").onclick=function(){
+var n=prompt("Nama tampilan",myName);if(n===null)return;n=n.trim().slice(0,32);if(!n)return;
+fetch("/identity/username",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},
+body:JSON.stringify({username:n})}).then(function(r){return r.json()}).then(function(j){
+if(j.username){myName=j.username;try{localStorage.setItem("vc-name",myName)}catch(e){}
+showMe();token=null;if(lobby){try{lobby.close()}catch(e){}}status("Nama tersimpan: "+myName)}
+else status("Nama gagal disimpan.");
+}).catch(function(){status("Nama gagal disimpan.")});
+};
 function status(t){$("status").textContent=t||""}
 
 /* tema */
@@ -302,7 +324,7 @@ status("Keluar dari room.");refreshRooms()}
 }
 $("leaveBtn").onclick=function(){leaveRoom(true)};
 
-connectLobby();refreshRooms();setInterval(refreshRooms,8000);
+initIdentity().then(function(){connectLobby()});refreshRooms();setInterval(refreshRooms,8000);
 </script>
 </body>
 </html>

@@ -76,7 +76,7 @@ public class MainActivity extends Activity {
             .pingInterval(25, TimeUnit.SECONDS).build();
     private final SecureRandom rnd = new SecureRandom();
 
-    private String uid, myName, token;
+    private String uid, myName, token, deviceId;
     private long tokenExp;
     private WebSocket lobbyWs, roomWs;
     private String currentRoom, currentRoomName;
@@ -173,6 +173,13 @@ public class MainActivity extends Activity {
             p.edit().putString("uid", uid).apply();
         }
         myName = p.getString("name", "Pengguna " + uid.substring(1, Math.min(5, uid.length())).toUpperCase());
+        deviceId = p.getString("deviceId", null);
+        if (deviceId == null) {
+            deviceId = java.util.UUID.randomUUID().toString();
+            p.edit().putString("deviceId", deviceId).apply();
+        }
+        String anonId = p.getString("anonId", null);
+        if (anonId != null) uid = anonId;
         dark = (getResources().getConfiguration().uiMode
                 & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
                 == android.content.res.Configuration.UI_MODE_NIGHT_YES;
@@ -183,7 +190,7 @@ public class MainActivity extends Activity {
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 7);
         }
         initWebRtc();
-        connectLobby();
+        fetchIdentity();
         refreshRooms();
     }
 
@@ -200,7 +207,7 @@ public class MainActivity extends Activity {
         root.addView(homeView);
 
         homeView.addView(text("Voice Chat", 26, INK, true));
-        nameText = text(myName + "  ·  ketuk untuk ganti nama", 14, MUTED, false);
+        nameText = text(myName + "  ·  ID " + uid + "  ·  ketuk untuk ganti nama", 14, MUTED, false);
         nameText.setPadding(0, dp(4), 0, dp(20));
         nameText.setOnClickListener(v -> editName());
         homeView.addView(nameText);
@@ -300,7 +307,8 @@ public class MainActivity extends Activity {
                     if (!n.isEmpty()) {
                         myName = n.substring(0, Math.min(32, n.length()));
                         getSharedPreferences("vc", MODE_PRIVATE).edit().putString("name", myName).apply();
-                        nameText.setText(myName + "  ·  ketuk untuk ganti nama");
+                        nameText.setText(myName + "  ·  ID " + uid + "  ·  ketuk untuk ganti nama");
+                        saveUsernameToServer(myName);
                         token = null; connectLobby();
                     }
                 }).setNegativeButton("Batal", null).show();
@@ -318,12 +326,52 @@ public class MainActivity extends Activity {
     // ---------- token singkat dari server (secret tidak ada di APK) ----------
     private interface TokenCb { void ok(String token); void fail(String why); }
 
+    // Identitas anonim persisten: ID perangkat UUID tersimpan lokal,
+    // ID anonim + username disimpan server di database Cloudflare (D1).
+    private void fetchIdentity() {
+        try {
+            JSONObject body = new J().put("deviceId", deviceId)
+                    .put("legacyUid", uid).put("legacyName", myName).put("client", "apk");
+            Request req = new Request.Builder().url(BASE + "/identity")
+                    .post(RequestBody.create(body.toString(), MediaType.get("application/json"))).build();
+            http.newCall(req).enqueue(new Callback() {
+                public void onFailure(Call c, IOException e) { ui.post(MainActivity.this::connectLobby); }
+                public void onResponse(Call c, Response r) throws IOException {
+                    String s = r.body() != null ? r.body().string() : "";
+                    try {
+                        JSONObject j = new JSONObject(s);
+                        uid = j.getString("id"); myName = j.getString("username");
+                        getSharedPreferences("vc", MODE_PRIVATE).edit()
+                                .putString("anonId", uid).putString("name", myName).apply();
+                        ui.post(() -> nameText.setText(
+                                myName + "  ·  ID " + uid + "  ·  ketuk untuk ganti nama"));
+                    } catch (Exception ignored) {}
+                    ui.post(MainActivity.this::connectLobby);
+                }
+            });
+        } catch (Exception e) { connectLobby(); }
+    }
+
+    private void saveUsernameToServer(String name) {
+        try {
+            JSONObject body = new J().put("deviceId", deviceId).put("username", name);
+            Request req = new Request.Builder().url(BASE + "/identity/username")
+                    .post(RequestBody.create(body.toString(), MediaType.get("application/json"))).build();
+            http.newCall(req).enqueue(new Callback() {
+                public void onFailure(Call c, IOException e) { status("Nama tersimpan lokal, server belum terjangkau."); }
+                public void onResponse(Call c, Response r) {
+                    if (r.isSuccessful()) status("Nama tersimpan di server: " + name);
+                }
+            });
+        } catch (Exception ignored) {}
+    }
+
     private void fetchToken(TokenCb cb) {
         if (token != null && System.currentTimeMillis() / 1000 < tokenExp - 30) {
             cb.ok(token); return;
         }
         try {
-            JSONObject body = new J().put("uid", uid).put("name", myName);
+            JSONObject body = new J().put("uid", uid).put("name", myName).put("deviceId", deviceId);
             Request req = new Request.Builder().url(BASE + "/token")
                     .post(RequestBody.create(body.toString(), MediaType.get("application/json"))).build();
             http.newCall(req).enqueue(new Callback() {
