@@ -54,6 +54,26 @@ button.danger-ghost{border-color:transparent;background:transparent;color:var(--
 .controls button{box-shadow:0 4px 18px rgba(0,0,0,.18)}}
 .callbar{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;display:flex;gap:10px;align-items:center;box-shadow:0 8px 28px rgba(0,0,0,.22);max-width:560px;margin:0 auto}
 .callbar .grow{flex:1}
+/* Mode Radio PTT: panel perangkat radio, angka frekuensi monospace karena
+   ini pembacaan alat, bukan hiasan. Warna TX merah hanya untuk status kirim. */
+.radioform{display:grid;grid-template-columns:1fr 110px;gap:10px}
+.radioform select,.radioform input{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:12px;min-height:48px;width:100%}
+.radioform .primary{grid-column:1/-1}
+.freq{font:700 34px/1.1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.02em}
+.freq small{font-size:14px;color:var(--muted);font-weight:600}
+.lamps{display:flex;gap:14px;flex-wrap:wrap;margin:10px 0;font:700 13px ui-monospace,Menlo,monospace}
+.lamp{color:var(--muted)}
+.lamp i{display:inline-block;width:11px;height:11px;border-radius:50%;background:var(--line);margin-right:6px;vertical-align:-1px}
+.lamp.txon{color:var(--danger)}.lamp.txon i{background:var(--danger)}
+.lamp.rxon{color:var(--accent)}.lamp.rxon i{background:var(--accent)}
+#spec{width:100%;height:72px;display:block;background:var(--bg);border:1px solid var(--line);border-radius:10px}
+.smeter{height:10px;background:var(--bg);border:1px solid var(--line);border-radius:5px;overflow:hidden;margin:8px 0 2px}
+.smeter div{height:100%;width:0;background:var(--accent)}
+.slabels{display:flex;justify-content:space-between;color:var(--muted);font:11px ui-monospace,Menlo,monospace}
+#pttBtn{width:100%;min-height:96px;margin-top:14px;font-size:20px;font-weight:750;border-radius:16px;touch-action:none;user-select:none;-webkit-user-select:none}
+#pttBtn.tx{background:var(--danger);border-color:var(--danger);color:#fff}
+.sig{display:inline-block;width:64px;height:8px;background:var(--bg);border:1px solid var(--line);border-radius:4px;overflow:hidden;vertical-align:middle}
+.sig div{height:100%;width:0;background:var(--accent)}
 </style>
 <script>
 (function(){var t=null;try{t=localStorage.getItem("vc-theme")}catch(e){}
@@ -74,6 +94,22 @@ document.documentElement.dataset.theme=t})();
 <button id="busiestBtn" type="button">Room Paling Ramai</button>
 <button id="createBtn" type="button">Buat Room</button>
 </div>
+<section class="card" style="margin-bottom:14px"><h2>Radio PTT</h2>
+<div class="radioform">
+<select id="freqSel" aria-label="Frekuensi">
+<option value="3500000|80m|LSB">3.500.000 MHz · 80m LSB</option>
+<option value="7070000|40m|LSB" selected>7.070.000 MHz · 40m LSB</option>
+<option value="14200000|20m|USB">14.200.000 MHz · 20m USB</option>
+<option value="21300000|15m|USB">21.300.000 MHz · 15m USB</option>
+<option value="28500000|10m|USB">28.500.000 MHz · 10m USB</option>
+<option value="145500000|2m|FM">145.500.000 MHz · 2m FM</option>
+<option value="433500000|70cm|FM">433.500.000 MHz · 70cm FM</option>
+</select>
+<input id="tgInput" inputmode="numeric" value="1" aria-label="Talkgroup" placeholder="TG">
+<button class="primary" id="radioBtn" type="button">Masuk Frekuensi</button>
+</div>
+<p class="empty" id="callsignLine">Callsign dibuat dari ID anonimmu. Tekan dan tahan PTT untuk bicara, satu orang dalam satu waktu.</p>
+</section>
 <div class="grid">
 <section class="card"><h2>Room Aktif</h2><div id="rooms"><div class="skel"></div><div class="skel"></div><div class="skel"></div></div></section>
 <section class="card"><h2>Pengguna Online</h2><div id="online"><div class="skel"></div><div class="skel"></div><div class="skel"></div></div></section>
@@ -85,6 +121,14 @@ document.documentElement.dataset.theme=t})();
 <section class="card roomhead">
 <h2 id="roomTitle">Room</h2>
 <p class="sub" id="roomSub">Menghubungkan…</p>
+<div id="radioPanel" class="hidden">
+<div class="freq" id="freqRead">7.070.000 <small>MHz · 40m LSB · TG 1</small></div>
+<div class="lamps"><span class="lamp" id="lampTx"><i></i>TX</span><span class="lamp" id="lampRx"><i></i>RX</span><span class="lamp" id="lampQrv"><i></i>QRV</span><span class="lamp" id="txWho"></span></div>
+<canvas id="spec" width="640" height="144" aria-label="Spektrum audio"></canvas>
+<div class="smeter"><div id="sFill"></div></div>
+<div class="slabels"><span>S0</span><span>S3</span><span>S5</span><span>S7</span><span>S9</span><span>+20</span></div>
+<button id="pttBtn" type="button">TEKAN &amp; TAHAN UNTUK BICARA</button>
+</div>
 <h2 style="margin-top:14px">Terhubung</h2>
 <div id="peers"><div class="skel"></div><div class="skel"></div></div>
 </section>
@@ -123,7 +167,7 @@ body:JSON.stringify({legacyUid:legacyUid,legacyName:myName,client:"web"})})
 .then(function(r){return r.json()}).then(function(j){
 if(j.id){uid=j.id;myName=j.username;isAdmin=!!j.admin;$("adminBtn").classList.toggle("hidden",!isAdmin);
 try{localStorage.setItem("vc-anon-id",uid);localStorage.setItem("vc-name",myName)}catch(e){}
-showMe()}
+showMe();showCallsign()}
 }).catch(function(){});
 }
 $("nameBtn").onclick=function(){
@@ -131,7 +175,7 @@ var n=prompt("Nama tampilan",myName);if(n===null)return;n=n.trim().slice(0,32);i
 fetch("/identity/username",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},
 body:JSON.stringify({username:n})}).then(function(r){return r.json()}).then(function(j){
 if(j.username){myName=j.username;try{localStorage.setItem("vc-name",myName)}catch(e){}
-showMe();renderOnline();token=null;status("Nama tersimpan: "+myName)}
+showMe();renderOnline();showCallsign();token=null;status("Nama tersimpan: "+myName)}
 else status("Nama gagal disimpan.");
 }).catch(function(){status("Nama gagal disimpan.")});
 };
@@ -274,11 +318,17 @@ $("createBtn").onclick=createRoom;
 
 /* ---------- room + WebRTC mesh ---------- */
 var roomWs=null,pcs={},senders={},peerNames={},speaking={},peerMic={},peerMuted={},iceQueue={},localStream=null,micOn=false,hearOn=true,inRoom=false,analyser=null,analyserSrc=null,audioCtx=null,speakTimer=null,micGen=0,roomGen=0,currentRoomId=null,roomOwner=null,selfMuted=false,roomAttempt=0,roomHeartbeat=null,latencyTimer=null,lastLatency=null,reconnecting=false;
-function joinRoom(roomId,roomName){
+var radioMode=false,radioInfo=null,txHolder=null,pttHeld=false,pttGranted=false,remoteAnalysers={},drawTimer=null;
+function callsign(id){var h=0;for(var i=0;i<id.length;i++)h=(h*31+id.charCodeAt(i))>>>0;var pre=["YB","YC","YD","YE","YF","YG"][h%6];var d=(h>>3)%10;var L="ABCDEFGHJKLMNPQRSTUVWXYZ";return pre+d+L[(h>>6)%24]+L[(h>>11)%24]+L[(h>>16)%24]}
+function joinRoom(roomId,roomName,radio){
 if(inRoom&&currentRoomId===roomId)return;
 if(inRoom)leaveRoom(false);
 var gen=++roomGen;
 inRoom=true;currentRoomId=roomId;roomOwner=null;selfMuted=false;peerMuted={};iceQueue={};
+radioMode=!!radio;radioInfo=radio||null;txHolder=null;pttHeld=false;pttGranted=false;
+$("radioPanel").classList.toggle("hidden",!radioMode);
+$("micBtn").classList.toggle("hidden",radioMode);
+if(radioMode){$("freqRead").innerHTML=esc(radioInfo.label)+' <small>MHz · '+esc(radioInfo.band)+' '+esc(radioInfo.mode)+' · TG '+esc(radioInfo.tg)+'</small>';updateLamps();startDraw()}
 roomAttempt=0;lastLatency=null;reconnecting=false;
 $("home").classList.add("hidden");$("roomView").classList.remove("hidden");
 $("roomTitle").textContent=roomName;
@@ -340,7 +390,7 @@ var q=iceQueue[id]||[];iceQueue[id]=[];
 q.forEach(function(c){pc.addIceCandidate(c).catch(function(){})});
 }
 function onRoom(m){
-if(m.type==="welcome"){peerNames={};roomOwner=m.owner||null;peerMuted={};
+if(m.type==="welcome"){peerNames={};roomOwner=m.owner||null;peerMuted={};txHolder=m.tx||null;updateLamps();
 (m.muted||[]).forEach(function(id){peerMuted[id]=true});selfMuted=!!peerMuted[uid];
 (m.peers||[]).forEach(function(p){if(p.uid!==uid){peerNames[p.uid]=p.name;
 /* Inisiator deterministik: uid lebih kecil membuat offer, dari welcome
@@ -370,6 +420,16 @@ else if(m.type==="muted"){selfMuted=!!m.on;peerMuted[uid]=selfMuted;
 if(selfMuted&&micOn){setMic(false);releaseMic()}
 status(selfMuted?"Kamu dibisukan admin.":"Bisuan admin dicabut.");renderPeers()}
 else if(m.type==="kicked"){status("Kamu dikeluarkan dari room.");leaveRoom(true)}
+else if(m.type==="ptt"){var was=txHolder;txHolder=m.on?m.uid:null;
+if(m.on&&m.uid===uid&&pttHeld){pttGranted=true;
+if(localStream)localStream.getAudioTracks().forEach(function(t){t.enabled=true});
+setMic(true);beep(880,90)}
+if(!m.on&&was&&was!==uid)beep(660,90);
+if(!m.on&&was===uid)pttGranted=false;
+updateLamps();renderPeers()}
+else if(m.type==="ptt-busy"){beep(220,160);
+status("Frekuensi sedang dipakai "+callsign(m.holder||"")+". Tunggu giliran.");
+if(pttHeld&&!pttGranted){pttHeld=false;releaseMic()}}
 else if(m.type==="error"){status(m.message||"Room penuh");leaveRoom(true)}
 }
 function makePeer(id,initiator){
@@ -383,22 +443,28 @@ sdpMid:e.candidate.sdpMid,sdpMLineIndex:e.candidate.sdpMLineIndex})};
 pc.ontrack=function(e){var a=document.getElementById("audio-"+CSS.escape(id));
 if(!a){a=document.createElement("audio");a.id="audio-"+id;a.autoplay=true;a.playsInline=true;document.body.appendChild(a)}
 a.srcObject=(e.streams&&e.streams[0])||new MediaStream([e.track]);a.muted=!hearOn;
-a.play().catch(function(){})};
+a.play().catch(function(){});
+try{var ctx=audioCtx||new (window.AudioContext||window.webkitAudioContext)();audioCtx=ctx;
+var src=ctx.createMediaStreamSource(a.srcObject);var an=ctx.createAnalyser();an.fftSize=512;
+src.connect(an);remoteAnalysers[id]={src:src,an:an}}catch(x){}};
 if(initiator){pc.createOffer().then(function(o){return pc.setLocalDescription(o).then(function(){
 sendRoom({type:"offer",to:id,sdp:o.sdp})})}).catch(function(){})}
 return pc;
 }
 function closePeer(id){if(pcs[id]){try{pcs[id].close()}catch(e){}delete pcs[id]}delete senders[id];
-delete iceQueue[id];var a=document.getElementById("audio-"+CSS.escape(id));if(a)a.remove()}
+delete iceQueue[id];if(remoteAnalysers[id]){try{remoteAnalysers[id].src.disconnect()}catch(e){}delete remoteAnalysers[id]}
+var a=document.getElementById("audio-"+CSS.escape(id));if(a)a.remove()}
 function renderPeers(){
 var ids=Object.keys(peerNames).filter(function(id){return id!==uid}).sort();
 var canKick=isAdmin||roomOwner===uid;
-var html='<div class="row"><span class="dot'+(speaking[uid]?" on":"")+'"></span><div class="grow"><div class="name">'+
-esc(myName)+' (kamu)'+(roomOwner===uid?' · pemilik':'')+'</div></div><div class="meta">'+
-(selfMuted?"Dibisukan":(micOn?"Mic nyala":"Mic mati"))+'</div></div>';
+var html='<div class="row"><span class="dot'+(speaking[uid]||txHolder===uid?" on":"")+'"></span><div class="grow"><div class="name">'+
+esc(myName)+' (kamu)'+(radioMode?' · '+callsign(uid):'')+(roomOwner===uid?' · pemilik':'')+'</div></div><div class="meta">'+
+(radioMode?('<span class="sig" data-sig="'+esc(uid)+'"><div></div></span> '+(txHolder===uid?"TX":"QRV")):
+(selfMuted?"Dibisukan":(micOn?"Mic nyala":"Mic mati")))+'</div></div>';
 ids.forEach(function(id){html+='<div class="row"><span class="dot'+(speaking[id]?" on":"")+'"></span><div class="grow"><div class="name">'+
-esc(peerNames[id])+(roomOwner===id?' · pemilik':'')+'</div><div class="meta">'+
-(peerMuted[id]?"Dibisukan":(peerMic[id]===false?"Mic mati":"Mic nyala"))+'</div></div>'+
+esc(peerNames[id])+(radioMode?' · '+callsign(id):'')+(roomOwner===id?' · pemilik':'')+'</div><div class="meta">'+
+(radioMode?('<span class="sig" data-sig="'+esc(id)+'"><div></div></span> '+(txHolder===id?"TX":"QRV")):
+(peerMuted[id]?"Dibisukan":(peerMic[id]===false?"Mic mati":"Mic nyala")))+'</div></div>'+
 '<div class="acts"><button type="button" class="ghost" data-report-peer="'+esc(id)+'">Laporkan</button>'+
 (isAdmin?'<button type="button" class="ghost" data-mute-peer="'+esc(id)+'">'+(peerMuted[id]?"Bunyikan":"Bisukan")+'</button>':'')+
 (canKick?'<button type="button" class="danger-ghost" data-kick-peer="'+esc(id)+'">Keluarkan</button>':'')+'</div></div>'});
@@ -449,7 +515,7 @@ function stopSpeakingWatch(){
 if(speakTimer){clearInterval(speakTimer);speakTimer=null}
 if(analyserSrc){try{analyserSrc.disconnect()}catch(e){}analyserSrc=null}
 analyser=null;
-if(audioCtx){try{audioCtx.close()}catch(e){}audioCtx=null}
+if(audioCtx&&!Object.keys(remoteAnalysers).length){try{audioCtx.close()}catch(e){}audioCtx=null}
 }
 function watchSpeaking(){
 stopSpeakingWatch();
@@ -459,13 +525,18 @@ analyserSrc.connect(analyser);var buf=new Uint8Array(analyser.frequencyBinCount)
 speakTimer=setInterval(function(){if(!micOn)return;analyser.getByteTimeDomainData(buf);
 var sum=0;for(var i=0;i<buf.length;i++){var d=buf[i]-128;sum+=d*d}
 var on=Math.sqrt(sum/buf.length)>6;
-if(on!==was){was=on;speaking[uid]=on;sendRoom({type:"speaking",on:on});renderPeers()}},200);
+if(on!==was){was=on;speaking[uid]=on;
+if(!radioMode||pttGranted)sendRoom({type:"speaking",on:on});renderPeers()}},200);
 }catch(e){}
 }
 $("hearBtn").onclick=function(){hearOn=!hearOn;$("hearBtn").textContent="Dengar: "+(hearOn?"Nyala":"Mati");
 Array.prototype.forEach.call(document.querySelectorAll("audio"),function(a){a.muted=!hearOn})};
 function leaveRoom(backHome){
 roomGen++;inRoom=false;currentRoomId=null;roomOwner=null;selfMuted=false;
+if(pttGranted)sendRoom({type:"ptt-release"});
+radioMode=false;radioInfo=null;txHolder=null;pttHeld=false;pttGranted=false;
+if(drawTimer){clearInterval(drawTimer);drawTimer=null}
+$("radioPanel").classList.add("hidden");$("micBtn").classList.remove("hidden");
 reconnecting=false;lastLatency=null;
 if(roomHeartbeat){clearInterval(roomHeartbeat);roomHeartbeat=null}
 if(latencyTimer){clearInterval(latencyTimer);latencyTimer=null}
@@ -478,7 +549,97 @@ status("Keluar dari room.");refreshRooms()}
 }
 $("leaveBtn").onclick=function(){leaveRoom(true)};
 
-initIdentity().then(function(){connectLobby()});refreshRooms();
+/* ---------- mode radio PTT ---------- */
+function showCallsign(){$("callsignLine").textContent="Callsign kamu "+callsign(uid)+" · "+myName+". Tekan dan tahan PTT untuk bicara, satu orang dalam satu waktu."}
+$("radioBtn").onclick=function(){
+var parts=$("freqSel").value.split("|");
+var tg=($("tgInput").value||"1").replace(/[^0-9]/g,"").slice(0,6)||"1";
+var hz=parts[0];
+var label=(Number(hz)/1000000).toFixed(3).replace(/\B(?=(\d{3})+(?!\d))/g,".");
+joinRoom("radio-"+hz+"-"+tg,"Radio "+label+" MHz",
+{label:label,band:parts[1],mode:parts[2],tg:tg});
+};
+function updateLamps(){
+if(!radioMode)return;
+var mine=txHolder===uid,other=txHolder&&!mine;
+$("lampTx").className="lamp"+(mine?" txon":"");
+$("lampRx").className="lamp"+(other?" rxon":"");
+$("lampQrv").className="lamp"+(!txHolder?" rxon":"");
+$("txWho").textContent=mine?"Kamu TX":(other?("TX "+callsign(txHolder)+" · "+(peerNames[txHolder]||"")):"Frekuensi kosong");
+var b=$("pttBtn");b.className=mine?"tx":"";
+b.textContent=mine?"TX · LEPAS UNTUK BERHENTI":(other?"FREKUENSI DIPAKAI":"TEKAN & TAHAN UNTUK BICARA");
+}
+function beep(freq,ms){
+try{var ctx=audioCtx||new (window.AudioContext||window.webkitAudioContext)();
+var o=ctx.createOscillator(),g=ctx.createGain();o.frequency.value=freq;o.type="sine";
+g.gain.setValueAtTime(0.08,ctx.currentTime);
+g.gain.exponentialRampToValueAtTime(0.001,ctx.currentTime+ms/1000);
+o.connect(g);g.connect(ctx.destination);o.start();o.stop(ctx.currentTime+ms/1000)}catch(e){}
+}
+function pttPress(e){
+if(e)e.preventDefault();
+if(!radioMode||pttHeld||selfMuted){if(selfMuted)status("Kamu dibisukan admin.");return}
+pttHeld=true;
+if(txHolder&&txHolder!==uid){beep(220,160);status("Frekuensi sedang dipakai "+callsign(txHolder)+". Tunggu giliran.");return}
+var gen=++micGen;
+navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}}).then(function(s){
+if(!pttHeld||gen!==micGen){s.getTracks().forEach(function(t){t.stop()});return}
+localStream=s;s.getAudioTracks().forEach(function(t){t.enabled=false});
+watchSpeaking();attachMic(s);
+sendRoom({type:"ptt-request"});
+}).catch(function(){pttHeld=false;status("Mic tidak diizinkan browser. Izinkan mic lalu coba lagi.")});
+}
+function pttRelease(){
+if(!pttHeld)return;pttHeld=false;
+if(pttGranted){sendRoom({type:"ptt-release"});pttGranted=false}
+if(micOn)setMic(false);
+releaseMic();
+}
+var pttBtn=$("pttBtn");
+pttBtn.addEventListener("pointerdown",pttPress);
+pttBtn.addEventListener("pointerup",pttRelease);
+pttBtn.addEventListener("pointercancel",pttRelease);
+pttBtn.addEventListener("pointerleave",function(){if(pttHeld)pttRelease()});
+pttBtn.addEventListener("contextmenu",function(e){e.preventDefault()});
+document.addEventListener("keydown",function(e){
+if(radioMode&&e.code==="Space"&&!e.repeat&&document.activeElement===document.body){e.preventDefault();pttPress(e)}});
+document.addEventListener("keyup",function(e){
+if(radioMode&&e.code==="Space")pttRelease()});
+function analyserLevel(an){
+if(!an)return 0;
+var buf=new Uint8Array(an.fftSize);an.getByteTimeDomainData(buf);
+var sum=0;for(var i=0;i<buf.length;i++){var d=buf[i]-128;sum+=d*d}
+return Math.min(1,Math.sqrt(sum/buf.length)/42);
+}
+function startDraw(){
+if(drawTimer)clearInterval(drawTimer);
+drawTimer=setInterval(function(){
+if(!radioMode||!inRoom)return;
+var an=null;
+if(txHolder===uid)an=analyser;
+else if(txHolder&&remoteAnalysers[txHolder])an=remoteAnalysers[txHolder].an;
+var level=analyserLevel(an);
+$("sFill").style.width=Math.round(level*100)+"%";
+Array.prototype.forEach.call(document.querySelectorAll("[data-sig]"),function(el){
+var id=el.getAttribute("data-sig");var l=0;
+if(id===uid&&txHolder===uid)l=analyserLevel(analyser);
+else if(txHolder===id&&remoteAnalysers[id])l=analyserLevel(remoteAnalysers[id].an);
+el.firstChild.style.width=Math.round(l*100)+"%"});
+var cv=$("spec"),ctx=cv.getContext("2d");
+var dark=document.documentElement.dataset.theme==="dark";
+ctx.clearRect(0,0,cv.width,cv.height);
+ctx.fillStyle=dark?"#2dd4bf":"#0f766e";
+if(!an){ctx.fillRect(0,cv.height-3,cv.width,2);return}
+var data=new Uint8Array(an.frequencyBinCount);an.getByteFrequencyData(data);
+var bars=48,bw=cv.width/bars;
+for(var i=0;i<bars;i++){
+var v=data[Math.floor(Math.pow(i/bars,1.6)*data.length*0.7)]/255;
+var h=Math.max(2,v*cv.height);
+ctx.fillRect(i*bw+1,cv.height-h,bw-2,h)}
+},100);
+}
+
+initIdentity().then(function(){connectLobby();showCallsign()});refreshRooms();showCallsign();
 </script>
 </body>
 </html>
