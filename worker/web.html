@@ -318,7 +318,7 @@ $("createBtn").onclick=createRoom;
 
 /* ---------- room + WebRTC mesh ---------- */
 var roomWs=null,pcs={},senders={},peerNames={},speaking={},peerMic={},peerMuted={},iceQueue={},localStream=null,micOn=false,hearOn=true,inRoom=false,analyser=null,analyserSrc=null,audioCtx=null,speakTimer=null,micGen=0,roomGen=0,currentRoomId=null,roomOwner=null,selfMuted=false,roomAttempt=0,roomHeartbeat=null,latencyTimer=null,lastLatency=null,reconnecting=false;
-var radioMode=false,radioInfo=null,txHolder=null,pttHeld=false,pttGranted=false,remoteAnalysers={},drawTimer=null;
+var radioMode=false,radioInfo=null,txHolder=null,pttHeld=false,pttGranted=false,remoteAnalysers={},drawTimer=null,micPreparing=false,pttPressAt=0,lastPttMs=null;
 function callsign(id){var h=0;for(var i=0;i<id.length;i++)h=(h*31+id.charCodeAt(i))>>>0;var pre=["YB","YC","YD","YE","YF","YG"][h%6];var d=(h>>3)%10;var L="ABCDEFGHJKLMNPQRSTUVWXYZ";return pre+d+L[(h>>6)%24]+L[(h>>11)%24]+L[(h>>16)%24]}
 function joinRoom(roomId,roomName,radio){
 if(inRoom&&currentRoomId===roomId)return;
@@ -328,7 +328,7 @@ inRoom=true;currentRoomId=roomId;roomOwner=null;selfMuted=false;peerMuted={};ice
 radioMode=!!radio;radioInfo=radio||null;txHolder=null;pttHeld=false;pttGranted=false;
 $("radioPanel").classList.toggle("hidden",!radioMode);
 $("micBtn").classList.toggle("hidden",radioMode);
-if(radioMode){$("freqRead").innerHTML=esc(radioInfo.label)+' <small>MHz · '+esc(radioInfo.band)+' '+esc(radioInfo.mode)+' · TG '+esc(radioInfo.tg)+'</small>';updateLamps();startDraw()}
+if(radioMode){$("freqRead").innerHTML=esc(radioInfo.label)+' <small>MHz · '+esc(radioInfo.band)+' '+esc(radioInfo.mode)+' · TG '+esc(radioInfo.tg)+'</small>';updateLamps();startDraw();prepareRadioMic()}
 roomAttempt=0;lastLatency=null;reconnecting=false;
 $("home").classList.add("hidden");$("roomView").classList.remove("hidden");
 $("roomTitle").textContent=roomName;
@@ -359,6 +359,9 @@ ws.onmessage=function(e){if(gen!==roomGen)return;var m;try{m=JSON.parse(e.data)}
 ws.onclose=function(e){if(gen!==roomGen||!inRoom)return;
 if(e&&(e.reason==="replaced"||e.reason==="kicked"))return;
 reconnecting=true;lastLatency=null;updateRoomSub();
+pttHeld=false;pttGranted=false;txHolder=null;micOn=false;
+if(localStream)localStream.getAudioTracks().forEach(function(t){t.enabled=false});
+updateLamps();
 Object.keys(pcs).forEach(closePeer);peerNames={};speaking={};peerMic={};
 var delay=Math.min(15000,1000*Math.pow(2,Math.min(roomAttempt++,4)));
 setTimeout(function(){if(gen===roomGen&&inRoom)connectRoom(gen,roomId,roomName)},delay)};
@@ -417,26 +420,30 @@ else if(m.type==="speaking"){speaking[m.uid]=!!m.on;renderPeers()}
 else if(m.type==="mic"){peerMic[m.uid]=!!m.on;renderPeers()}
 else if(m.type==="peer-muted"){peerMuted[m.uid]=!!m.on;if(m.uid===uid)selfMuted=!!m.on;renderPeers()}
 else if(m.type==="muted"){selfMuted=!!m.on;peerMuted[uid]=selfMuted;
-if(selfMuted&&micOn){setMic(false);releaseMic()}
+if(selfMuted){pttHeld=false;if(pttGranted){sendRoom({type:"ptt-release"});pttGranted=false}
+if(micOn)setMic(false);releaseMic()}
+else if(radioMode)prepareRadioMic();
 status(selfMuted?"Kamu dibisukan admin.":"Bisuan admin dicabut.");renderPeers()}
 else if(m.type==="kicked"){status("Kamu dikeluarkan dari room.");leaveRoom(true)}
 else if(m.type==="ptt"){var was=txHolder;txHolder=m.on?m.uid:null;
 if(m.on&&m.uid===uid&&pttHeld){pttGranted=true;
 if(localStream)localStream.getAudioTracks().forEach(function(t){t.enabled=true});
-setMic(true);beep(880,90)}
+micOn=true;sendRoom({type:"mic",on:true});updateRoomSub();
+lastPttMs=pttPressAt?Math.round(performance.now()-pttPressAt):null;beep(880,90)}
 if(!m.on&&was&&was!==uid)beep(660,90);
-if(!m.on&&was===uid)pttGranted=false;
+if(!m.on&&was===uid){pttGranted=false;micOn=false;
+if(localStream)localStream.getAudioTracks().forEach(function(t){t.enabled=false})}
 updateLamps();renderPeers()}
 else if(m.type==="ptt-busy"){beep(220,160);
 status("Frekuensi sedang dipakai "+callsign(m.holder||"")+". Tunggu giliran.");
-if(pttHeld&&!pttGranted){pttHeld=false;releaseMic()}}
+if(pttHeld&&!pttGranted)pttHeld=false}
 else if(m.type==="error"){status(m.message||"Room penuh");leaveRoom(true)}
 }
 function makePeer(id,initiator){
 if(pcs[id])return pcs[id];
 var pc=new RTCPeerConnection({iceServers:[{urls:"stun:stun.l.google.com:19302"}]});
 pcs[id]=pc;
-if(localStream&&micOn)localStream.getAudioTracks().forEach(function(t){senders[id]=pc.addTrack(t,localStream)});
+if(localStream)localStream.getAudioTracks().forEach(function(t){senders[id]=pc.addTrack(t,localStream)});
 else{var tr=pc.addTransceiver("audio",{direction:"sendrecv"});senders[id]=tr.sender}
 pc.onicecandidate=function(e){if(e.candidate)sendRoom({type:"ice",to:id,candidate:e.candidate.candidate,
 sdpMid:e.candidate.sdpMid,sdpMLineIndex:e.candidate.sdpMLineIndex})};
@@ -515,18 +522,19 @@ function stopSpeakingWatch(){
 if(speakTimer){clearInterval(speakTimer);speakTimer=null}
 if(analyserSrc){try{analyserSrc.disconnect()}catch(e){}analyserSrc=null}
 analyser=null;
-if(audioCtx&&!Object.keys(remoteAnalysers).length){try{audioCtx.close()}catch(e){}audioCtx=null}
+if(audioCtx&&!radioMode&&!Object.keys(remoteAnalysers).length){try{audioCtx.close()}catch(e){}audioCtx=null}
 }
 function watchSpeaking(){
 stopSpeakingWatch();
-try{audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+try{if(!audioCtx)audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+if(audioCtx.state==="suspended")audioCtx.resume();
 analyserSrc=audioCtx.createMediaStreamSource(localStream);analyser=audioCtx.createAnalyser();analyser.fftSize=512;
 analyserSrc.connect(analyser);var buf=new Uint8Array(analyser.frequencyBinCount);var was=false;
 speakTimer=setInterval(function(){if(!micOn)return;analyser.getByteTimeDomainData(buf);
 var sum=0;for(var i=0;i<buf.length;i++){var d=buf[i]-128;sum+=d*d}
 var on=Math.sqrt(sum/buf.length)>6;
 if(on!==was){was=on;speaking[uid]=on;
-if(!radioMode||pttGranted)sendRoom({type:"speaking",on:on});renderPeers()}},200);
+if(!radioMode||pttGranted)sendRoom({type:"speaking",on:on});renderPeers()}},100);
 }catch(e){}
 }
 $("hearBtn").onclick=function(){hearOn=!hearOn;$("hearBtn").textContent="Dengar: "+(hearOn?"Nyala":"Mati");
@@ -534,7 +542,7 @@ Array.prototype.forEach.call(document.querySelectorAll("audio"),function(a){a.mu
 function leaveRoom(backHome){
 roomGen++;inRoom=false;currentRoomId=null;roomOwner=null;selfMuted=false;
 if(pttGranted)sendRoom({type:"ptt-release"});
-radioMode=false;radioInfo=null;txHolder=null;pttHeld=false;pttGranted=false;
+radioMode=false;radioInfo=null;txHolder=null;pttHeld=false;pttGranted=false;micPreparing=false;lastPttMs=null;
 if(drawTimer){clearInterval(drawTimer);drawTimer=null}
 $("radioPanel").classList.add("hidden");$("micBtn").classList.remove("hidden");
 reconnecting=false;lastLatency=null;
@@ -550,7 +558,7 @@ status("Keluar dari room.");refreshRooms()}
 $("leaveBtn").onclick=function(){leaveRoom(true)};
 
 /* ---------- mode radio PTT ---------- */
-function showCallsign(){$("callsignLine").textContent="Callsign kamu "+callsign(uid)+" · "+myName+". Tekan dan tahan PTT untuk bicara, satu orang dalam satu waktu."}
+function showCallsign(){$("callsignLine").textContent="Callsign kamu "+callsign(uid)+" · "+myName+". Tekan dan tahan PTT untuk bicara, satu orang dalam satu waktu. Mic disiapkan saat masuk frekuensi dan hanya terkirim selama TX; keluar frekuensi mematikan mic sungguhan."}
 $("radioBtn").onclick=function(){
 var parts=$("freqSel").value.split("|");
 var tg=($("tgInput").value||"1").replace(/[^0-9]/g,"").slice(0,6)||"1";
@@ -565,35 +573,49 @@ var mine=txHolder===uid,other=txHolder&&!mine;
 $("lampTx").className="lamp"+(mine?" txon":"");
 $("lampRx").className="lamp"+(other?" rxon":"");
 $("lampQrv").className="lamp"+(!txHolder?" rxon":"");
-$("txWho").textContent=mine?"Kamu TX":(other?("TX "+callsign(txHolder)+" · "+(peerNames[txHolder]||"")):"Frekuensi kosong");
+$("txWho").textContent=mine?("Kamu TX"+(lastPttMs!==null?" · aktif "+lastPttMs+" ms":"")):(other?("TX "+callsign(txHolder)+" · "+(peerNames[txHolder]||"")):"Frekuensi kosong");
 var b=$("pttBtn");b.className=mine?"tx":"";
 b.textContent=mine?"TX · LEPAS UNTUK BERHENTI":(other?"FREKUENSI DIPAKAI":"TEKAN & TAHAN UNTUK BICARA");
 }
 function beep(freq,ms){
-try{var ctx=audioCtx||new (window.AudioContext||window.webkitAudioContext)();
+try{if(!audioCtx)audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+var ctx=audioCtx;if(ctx.state==="suspended")ctx.resume();
 var o=ctx.createOscillator(),g=ctx.createGain();o.frequency.value=freq;o.type="sine";
 g.gain.setValueAtTime(0.08,ctx.currentTime);
 g.gain.exponentialRampToValueAtTime(0.001,ctx.currentTime+ms/1000);
 o.connect(g);g.connect(ctx.destination);o.start();o.stop(ctx.currentTime+ms/1000)}catch(e){}
 }
+/* Mic disiapkan SEKALI saat masuk frekuensi, track mati (enabled=false)
+   sampai server memberi TX, jadi tidak ada suara terkirim sebelum giliran.
+   Menekan PTT tinggal minta TX: tanpa getUserMedia dan tanpa renegosiasi
+   tiap tekan, itu sumber delay versi sebelumnya. Keluar frekuensi =
+   releaseMic() menghentikan track sungguhan. */
+function prepareRadioMic(){
+if(!radioMode||localStream||micPreparing||selfMuted)return;
+micPreparing=true;var gen=micGen;
+navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}}).then(function(s){
+micPreparing=false;
+if(!radioMode||gen!==micGen){s.getTracks().forEach(function(t){t.stop()});return}
+localStream=s;
+s.getAudioTracks().forEach(function(t){t.enabled=!!(pttGranted&&pttHeld)});
+watchSpeaking();attachMic(s);
+}).catch(function(){micPreparing=false;
+if(radioMode)status("Mic tidak diizinkan browser. Izinkan mic lalu tekan PTT lagi.")});
+}
 function pttPress(e){
 if(e)e.preventDefault();
 if(!radioMode||pttHeld||selfMuted){if(selfMuted)status("Kamu dibisukan admin.");return}
-pttHeld=true;
+pttHeld=true;pttPressAt=performance.now();
 if(txHolder&&txHolder!==uid){beep(220,160);status("Frekuensi sedang dipakai "+callsign(txHolder)+". Tunggu giliran.");return}
-var gen=++micGen;
-navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}}).then(function(s){
-if(!pttHeld||gen!==micGen){s.getTracks().forEach(function(t){t.stop()});return}
-localStream=s;s.getAudioTracks().forEach(function(t){t.enabled=false});
-watchSpeaking();attachMic(s);
+if(!localStream)prepareRadioMic();
 sendRoom({type:"ptt-request"});
-}).catch(function(){pttHeld=false;status("Mic tidak diizinkan browser. Izinkan mic lalu coba lagi.")});
 }
 function pttRelease(){
 if(!pttHeld)return;pttHeld=false;
+if(localStream)localStream.getAudioTracks().forEach(function(t){t.enabled=false});
 if(pttGranted){sendRoom({type:"ptt-release"});pttGranted=false}
-if(micOn)setMic(false);
-releaseMic();
+if(micOn){micOn=false;speaking[uid]=false;sendRoom({type:"mic",on:false});
+sendRoom({type:"speaking",on:false});updateRoomSub();renderPeers()}
 }
 var pttBtn=$("pttBtn");
 pttBtn.addEventListener("pointerdown",pttPress);
