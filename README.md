@@ -16,6 +16,9 @@ Worker + Durable Objects. Suara tidak direkam dan tidak disimpan.
 - **Room Paling Ramai** dan **Buat Room** berkode acak.
 - **Room Aktif** terurut dari yang paling ramai, lengkap jumlah orang.
 - **Pengguna Online** dengan tombol Telepon 1 lawan 1 (terima/tolak).
+- **Radio PTT** (web) — frekuensi bersama gaya radio amatir: preset
+  band, talkgroup, callsign otomatis, tekan-tahan PTT satu TX per
+  frekuensi, indikator TX/RX/QRV, spektrum + S-meter dari audio nyata.
 - **Open Mic / Dengar** — mematikan Open Mic menghentikan track mic
   sungguhan, jadi indikator mic hijau di HP ikut hilang.
 - Mode gelap/terang, skeleton loading, UI satu layar yang tenang dan rapi,
@@ -40,7 +43,8 @@ worker/
   web.html            Versi web (satu halaman, tanpa aset eksternal)
   worker.js           Cloudflare Worker: signaling + registry + halaman web
   build-web.py        Menyematkan web.html ke worker.js
-  test-runtime.mjs    Uji runtime Worker jalur asli (11 pemeriksaan)
+  test-runtime.mjs    Uji runtime Worker jalur asli
+  test-radio.mjs      Uji mode Radio PTT satu-TX
 build-manual.sh       Build APK tanpa Gradle
 keep-rules.pro        Aturan R8 (kelas JNI tidak boleh dibuang)
 test-dex.py           Audit kelas dex yang dirujuk harus terdefinisi
